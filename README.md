@@ -2,6 +2,8 @@
 
 *Multilingual Movie Night*: watch films in any language, with English subtitles made on the fly.
 
+![MuMoNi Player showing an English subtitle over a film, with the detected languages listed below the video](docs/screenshot.jpg)
+
 ## Setup
 
 Needs a Mac (Apple Silicon recommended), [Homebrew](https://brew.sh) Python 3.10 or newer, and ffmpeg:
