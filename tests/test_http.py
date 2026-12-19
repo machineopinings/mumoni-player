@@ -3,6 +3,7 @@ and by "another device" (this computer's network address, which the player treat
 like a TV on the Wi-Fi). Needs ffmpeg for the test videos; no speech model is used.
 """
 import functools
+import http.client
 import http.server
 import json
 import os
@@ -84,9 +85,24 @@ def setup(make_video):
     os.makedirs(hls_dir, exist_ok=True)
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", film, "-c", "copy", "-hls_time", "1",
                     "-hls_list_size", "0", "-f", "hls", os.path.join(hls_dir, "index.m3u8")], check=True)
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=hls_dir)
-    handler.log_message = lambda *a: None
-    streams = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    class Streams(http.server.SimpleHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            if self.path != "/chunked.mp4":
+                return super().do_GET()
+            # Like YouTube: no size up front, sent in chunks on a kept-open connection.
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            for part in (b"x" * 70000, b"y" * 5000):
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(part), part))
+            self.wfile.write(b"0\r\n\r\n")
+    streams = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Streams, directory=hls_dir))
     threading.Thread(target=streams.serve_forever, daemon=True).start()
 
     port = free_port()
@@ -227,6 +243,20 @@ def test_streams_this_computer_opened_play_on_other_devices(setup, signed_in_tv)
     segment = next(line for line in playlist.decode().splitlines() if line.startswith("/proxy/"))
     status, _, _, data = signed_in_tv(segment)
     assert status == 200 and len(data) > 1000
+
+
+def test_forwarding_ends_when_a_size_less_response_ends(setup):
+    # YouTube sends pieces without a size. Forwarded as-is, a browser (which keeps the
+    # connection open) couldn't tell where a piece ended and waited for a timeout.
+    url = setup["hls"].replace("index.m3u8", "chunked.mp4")
+    play = setup["mac"]("/api/open", {"source": url, "generate": False})[1]["play_url"]
+    conn = http.client.HTTPConnection("127.0.0.1", setup["port"], timeout=5)  # keep-alive, like a browser
+    conn.request("GET", play)
+    resp = conn.getresponse()
+    assert resp.status == 200 and resp.read() == b"x" * 70000 + b"y" * 5000  # times out if it can't tell
+    conn.request("GET", play)  # and the connection is still usable
+    assert len(conn.getresponse().read()) == 75000
+    conn.close()
 
 
 @pytest.mark.parametrize("target", ["https://example.com/", "http://127.0.0.1:{port}/api/info",

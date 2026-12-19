@@ -24,10 +24,13 @@ The first `./start.sh` creates `.venv/` and installs `requirements.txt`. Later r
 
 - a file on your Mac (in Finder: select it, press ⌥⌘C to copy the path)
 - a direct video link (`.mp4`, `.m3u8` …)
-- a web page with a video on it (resolved with yt-dlp)
+- a web page with a video on it (resolved with yt-dlp), e.g. ok.ru or YouTube
 
 ## How it works
 
+- For a web page, yt-dlp finds the video stream. Sites that keep picture and sound apart
+  (YouTube) are played through their HLS playlist, which joins them; the picture quality adjusts
+  to the connection, up to the best the site offers.
 - `server.py` uses ffmpeg to pull the audio in 60-second chunks. Whisper (faster-whisper,
   on the Apple GPU) then turns the speech straight into English text, whatever the language.
 - It starts with the chunk you're watching and moves forward. If you jump ahead, it follows you.
@@ -109,6 +112,11 @@ player reconnects by itself and carries on from the same spot.
   A removed model downloads again the next time you pick it.
 - `.mkv` and `.avi` files may not play in the browser. Remux to mp4 with:
   `ffmpeg -i film.mkv -c copy film.mp4`. If the audio codec isn't supported, add `-c:a aac`.
+- **YouTube:** some videos need yt-dlp to solve a JavaScript check first. Install Deno
+  (`brew install deno`); the solver comes with the player's packages. If you set up the player
+  before this was added, run `.venv/bin/pip install -U "yt-dlp[default]"` once. When YouTube
+  changes and videos stop working ("This video is not available"), that same command fetches
+  yt-dlp's fix once it's out, usually within days.
 - Set `MUMONI_CPU=1` to force CPU, or `PORT=…` to change the port.
 - Without `--lan`, the server only listens on 127.0.0.1.
 

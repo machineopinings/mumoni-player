@@ -122,7 +122,7 @@ def resolve(source, remote=False):
         info = ydl.extract_info(source, download=False)
     if info.get("_type") == "playlist" and info.get("entries"):
         info = next(iter(info["entries"]))
-    f = pick_format(info)
+    f = pick_format(info) or master_playlist(info)
     if not f:
         raise ValueError("Couldn't find a playable stream on that page")
     url = f["url"]
@@ -148,6 +148,21 @@ def pick_format(info):
         if group:
             return group[-1]  # yt-dlp lists formats worst -> best
     return None
+
+
+def master_playlist(info):
+    """Fallback for sites that only offer picture and sound as separate streams
+    (YouTube): their HLS master playlist ties them together, and hls.js and ffmpeg
+    both play it. Returns a format-like dict, or None."""
+    best = {}
+    for f in info.get("formats") or []:
+        url = f.get("manifest_url")
+        if url and "m3u8" in (f.get("protocol") or ""):
+            best[url] = max(best.get(url, (-1, None))[0], f.get("height") or 0), f
+    if not best:
+        return None
+    url, (_, f) = max(best.items(), key=lambda kv: kv[1][0])  # the playlist with the sharpest picture
+    return {"url": url, "protocol": "m3u8_native", "http_headers": f.get("http_headers")}
 
 
 def probe_duration(inp, headers, kind="file"):
@@ -1205,6 +1220,11 @@ class Handler(BaseHTTPRequestHandler):
         for k in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
             if r.headers.get(k):
                 self.send_header(k, r.headers[k])
+        # Some servers (YouTube) don't say the size up front. Pass it on in chunks so
+        # the browser knows where it ends (otherwise it waits for a timeout).
+        chunked = not r.headers.get("Content-Length") and self.command != "HEAD"
+        if chunked:
+            self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
         if self.command == "HEAD":
             return
@@ -1212,7 +1232,9 @@ class Handler(BaseHTTPRequestHandler):
             buf = r.read(1 << 16)
             if not buf:
                 break
-            self.wfile.write(buf)
+            self.wfile.write(b"%x\r\n%s\r\n" % (len(buf), buf) if chunked else buf)
+        if chunked:
+            self.wfile.write(b"0\r\n\r\n")
 
 
 def main():

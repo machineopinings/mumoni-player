@@ -45,6 +45,39 @@ def test_unknown_codecs_are_allowed():
     assert server.pick_format({"formats": [f]}) is f
 
 
+def youtube_like():
+    # Picture and sound only as separate streams; two HLS playlists, one sharper.
+    hls = "https://manifest.example/hls_variant/master.m3u8"
+    low = "https://manifest.example/low/master.m3u8"
+    return {"formats": [
+        fmt(vcodec="none", acodec="mp4a", protocol="https", url="https://cdn.example/audio"),
+        fmt(vcodec="avc1", acodec="none", protocol="https", url="https://cdn.example/video"),
+        fmt(vcodec="none", acodec="mp4a", protocol="m3u8_native", manifest_url=hls, url="https://cdn.example/a.m3u8"),
+        fmt(vcodec="avc1", acodec="none", protocol="m3u8_native", manifest_url=hls, height=1080,
+            url="https://cdn.example/v.m3u8", http_headers={"User-Agent": "yt"}),
+        fmt(vcodec="avc1", acodec="none", protocol="m3u8_native", manifest_url=low, height=360,
+            url="https://cdn.example/l.m3u8"),
+    ]}
+
+
+def test_separate_streams_fall_back_to_the_master_playlist():
+    info = youtube_like()
+    assert server.pick_format(info) is None
+    f = server.master_playlist(info)
+    assert f["url"] == "https://manifest.example/hls_variant/master.m3u8"
+    assert "m3u8" in f["protocol"] and f["http_headers"] == {"User-Agent": "yt"}
+
+
+def test_a_stream_with_picture_and_sound_still_comes_first():
+    info = youtube_like()
+    info["formats"].append(fmt(url="https://cdn.example/360.mp4"))
+    assert server.pick_format(info)["url"] == "https://cdn.example/360.mp4"
+
+
+def test_no_playlist_no_fallback():
+    assert server.master_playlist({"formats": [fmt(acodec="none")]}) is None
+
+
 def test_single_stream_page():
     info = {"url": "https://cdn.example/only.mp4", "ext": "mp4"}
     assert server.pick_format(info) is info
