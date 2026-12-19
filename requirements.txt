@@ -1,0 +1,3 @@
+faster-whisper>=1.2.1,<2
+# yt-dlp needs frequent updates as video sites change: pip install -U yt-dlp
+yt-dlp>=2026.10.21

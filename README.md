@@ -1,0 +1,54 @@
+# MuMoNi Player
+
+*Multilingual Movie Night*: watch films in any language, with English subtitles made on the fly.
+
+## Setup
+
+Needs a Mac (Apple Silicon recommended), [Homebrew](https://brew.sh) Python 3.10 or newer, and ffmpeg:
+
+```
+brew install python@3.12 ffmpeg
+git clone <this repo> && cd mumoni-player
+./start.sh
+```
+
+The first `./start.sh` creates `.venv/` and installs `requirements.txt`. Later runs start straight away.
+
+## Use
+
+`./start.sh` opens http://127.0.0.1:8765. Paste one of these and press **Play**:
+
+- a file on your Mac (in Finder: select it, press ⌥⌘C to copy the path)
+- a direct video link (`.mp4`, `.m3u8` …)
+- a web page with a video on it (resolved with yt-dlp)
+
+## How it works
+
+- `server.py` uses ffmpeg to pull the audio in 60-second chunks. Whisper (faster-whisper,
+  on the Apple GPU) then turns the speech straight into English text, whatever the language.
+- It starts with the chunk you're watching and moves forward. If you jump ahead, it follows you.
+  The thin bar under the video shows which parts have subtitles (green) and which part
+  it's working on (amber). Click the bar to jump.
+- With the default `medium` model, subtitles are made about 2× faster than real time, so they
+  stay ahead of playback. `large-v3` gives better English but may not keep up; `small` is fastest.
+- Before translating, the app finds stretches of speech, including shouting over music. It feeds
+  each one to Whisper separately, so lines aren't skipped. It also drops phrases Whisper is
+  known to invent over music ("To be continued", "Thanks for watching", …).
+- Finished subtitles are cached in `cache/`, so rewatching is instant. **Download .srt** saves them.
+- **Audio language:** on *auto-detect*, each line's language is detected on its own, so films that
+  switch languages work. The status line shows what it heard (e.g. "Heard: Russian 85%, French 15%").
+  Short lines (under 2.5 s: names, shouts) get the film's main language. If you know the language,
+  choosing it is a little faster and avoids misdetections. Russian reuses subtitles made before
+  auto-detect existed.
+- **Recent** lists films you've opened, with where you left off; click one to resume, × to remove it.
+- Already have English subtitles? Use **Load .srt/.vtt** to show those instead.
+
+Keys: `S` subtitles on/off · `[` / `]` move subtitles 0.25 s earlier/later · `←` / `→` 5 s · `F` fullscreen · space to play/pause.
+
+## Notes
+
+- The first run of each model downloads it (about 1.5 GB for medium, 3 GB for large-v3).
+- `.mkv` and `.avi` files may not play in the browser. Remux to mp4 with:
+  `ffmpeg -i film.mkv -c copy film.mp4`. If the audio codec isn't supported, add `-c:a aac`.
+- Set `MUMONI_CPU=1` to force CPU, or `PORT=…` to change the port.
+- The server only listens on 127.0.0.1.

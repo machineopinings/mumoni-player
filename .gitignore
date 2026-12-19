@@ -1,0 +1,9 @@
+# Python environment (recreated by start.sh)
+.venv/
+__pycache__/
+*.pyc
+
+# Generated subtitles (per machine)
+cache/
+
+.DS_Store

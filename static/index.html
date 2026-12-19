@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MuMoNi Player — Multilingual Movie Night</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
+<style>
+  :root { --bg:#111214; --panel:#1b1d21; --line:#2c2f35; --text:#e8e6e3; --muted:#9a9ca1; --accent:#e0b04a; --ok:#5fb37c; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
+  main { max-width:1180px; margin:0 auto; padding:20px 24px 40px; }
+  h1 { font-size:18px; font-weight:600; margin:0 0 14px; letter-spacing:.2px; }
+  h1 span { color:var(--muted); font-weight:400; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  input[type=text] { flex:1; min-width:280px; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:10px 12px; font-size:14px; }
+  input[type=text]:focus { outline:none; border-color:var(--accent); }
+  select, button, label.btn { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:9px 12px; font-size:13px; cursor:pointer; }
+  button:hover, label.btn:hover { border-color:#4a4e56; }
+  button.primary { background:var(--accent); color:#1a1408; border-color:var(--accent); font-weight:600; }
+  button:disabled { opacity:.5; cursor:default; }
+  .hint { color:var(--muted); font-size:12px; margin:6px 2px 16px; }
+  #stage { background:#000; border-radius:10px; overflow:hidden; aspect-ratio:16/9; display:flex; align-items:center; justify-content:center; }
+  video { width:100%; height:100%; background:#000; }
+  video::cue { background:rgba(0,0,0,.72); color:#fff; font-size:var(--cue, 26px); line-height:1.3; }
+  #cover { position:relative; height:8px; background:var(--panel); border-radius:4px; margin:8px 0 4px; overflow:hidden; cursor:pointer; }
+  #cover canvas { width:100%; height:100%; display:block; }
+  .status { display:flex; justify-content:space-between; gap:16px; color:var(--muted); font-size:12px; min-height:18px; }
+  #state { text-align:right; }
+  .status b { color:var(--text); font-weight:500; }
+  .controls { margin-top:12px; display:flex; gap:18px; flex-wrap:wrap; align-items:center; padding:10px 12px; background:var(--panel); border:1px solid var(--line); border-radius:10px; }
+  .controls .group { display:flex; gap:6px; align-items:center; }
+  .controls .group > span { color:var(--muted); font-size:12px; }
+  .controls button, .controls label.btn { padding:6px 10px; }
+  #offset { min-width:56px; text-align:center; font-variant-numeric:tabular-nums; }
+  #err { color:#ff8a7a; margin:8px 2px; display:none; }
+  #recent { margin-top:22px; }
+  #recent h2 { font-size:12px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.08em; margin:0 0 8px 2px; }
+  #recent ul { list-style:none; margin:0; padding:0; border:1px solid var(--line); border-radius:10px; overflow:hidden; background:var(--panel); }
+  #recent li { display:grid; grid-template-columns:36px 1fr auto 32px; gap:12px; align-items:center; padding:10px 12px; cursor:pointer; border-top:1px solid var(--line); }
+  #recent li:first-child { border-top:none; }
+  #recent li:hover { background:#22252a; }
+  #recent li.playing { background:#26231b; }
+  #recent .icon { width:36px; height:36px; border-radius:8px; background:#2a2d33; display:flex; align-items:center; justify-content:center; color:var(--accent); font-size:14px; }
+  #recent .info { min-width:0; }
+  #recent .name { color:var(--text); font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #recent .where { color:var(--muted); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #recent .prog { width:170px; white-space:nowrap; text-align:right; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
+  #recent .bar { height:3px; background:#33363c; border-radius:2px; margin-top:5px; overflow:hidden; }
+  #recent .bar i { display:block; height:100%; background:var(--accent); }
+  #recent .del { border:none; background:none; color:var(--muted); font-size:16px; padding:4px; border-radius:6px; cursor:pointer; }
+  #recent .del:hover { color:var(--text); background:#33363c; }
+  kbd { background:#2a2c31; border:1px solid #3a3d44; border-radius:4px; padding:0 5px; font-size:11px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>MuMoNi Player <span>· Multilingual Movie Night — films in any language, with English subtitles</span></h1>
+
+  <div class="row">
+    <input id="src" type="text" placeholder="Video URL, web page with a video, or a file path (e.g. ~/Movies/film.mp4)" autocomplete="off" spellcheck="false">
+    <select id="lang" title="Language spoken in the film"></select>
+    <select id="model" title="Speech model used to make the subtitles">
+      <option value="medium">Subtitles: good (medium)</option>
+      <option value="large-v3">Subtitles: best, slower (large-v3)</option>
+      <option value="small">Subtitles: fastest (small)</option>
+    </select>
+    <button class="primary" id="open">Play</button>
+  </div>
+  <div class="hint">Works with direct video links (.mp4, .m3u8), most video pages (via yt-dlp), and files on this Mac — in Finder, select a file and press <kbd>⌥⌘C</kbd> to copy its path. Subtitles start from wherever you are watching and fill in as you go. The spoken language is detected line by line; pick it yourself if you know it.</div>
+  <div id="err"></div>
+
+  <div id="stage"><video id="video" controls playsinline></video></div>
+  <div id="cover" title="Subtitle coverage — click to jump"><canvas id="covcanvas" height="8"></canvas></div>
+  <div class="status"><span id="title"></span><span id="state"></span></div>
+
+  <div class="controls">
+    <div class="group"><span>Subtitles</span><button id="toggle">On</button></div>
+    <div class="group"><span>Size</span><input id="size" type="range" min="16" max="48" value="26"></div>
+    <div class="group"><span>Sync</span><button id="minus" title="Show earlier ( [ )">−</button><span id="offset">0.0s</span><button id="plus" title="Show later ( ] )">+</button></div>
+    <div class="group"><label class="btn">Load .srt/.vtt<input id="file" type="file" accept=".srt,.vtt" hidden></label></div>
+    <div class="group"><button id="dl" disabled>Download .srt</button></div>
+    <div class="group"><span><kbd>S</kbd> subs · <kbd>[</kbd> <kbd>]</kbd> sync · <kbd>←</kbd> <kbd>→</kbd> 5s · <kbd>F</kbd> fullscreen</span></div>
+  </div>
+
+  <div id="recent"></div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const video = $('video');
+let hls = null, job = null, poll = null, cues = [], manual = false;
+let offset = 0, subsOn = true, coverage = { chunk: 60, done: [], working: null }, current = null;
+let track = video.addTextTrack('subtitles', 'English', 'en');
+track.mode = 'showing';
+
+// ---------- opening a source
+$('open').onclick = () => open($('src').value);
+$('src').addEventListener('keydown', e => { if (e.key === 'Enter') open($('src').value); });
+
+async function open(source, resumeAt) {
+  source = source.trim();
+  if (!source) return;
+  showErr('');
+  $('open').disabled = true; $('open').textContent = 'Opening…';
+  const saved = JSON.parse(localStorage.getItem('ruplayer.pos') || '{}');
+  const t = resumeAt ?? saved[source] ?? 0;
+  try {
+    const r = await fetch('/api/open', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source, model: $('model').value, language: $('lang').value, t }) });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Could not open that');
+    current = { source, ...d };
+    remember(source, d.title, d.duration);
+    $('title').innerHTML = `<b>${esc(d.title)}</b>`;
+    manual = false; setCues([]);
+    startPlayback(d, t);
+    job = d.job; $('dl').disabled = !job;
+    clearInterval(poll); poll = setInterval(pollJob, 2000); pollJob();
+  } catch (e) { showErr(e.message); }
+  $('open').disabled = false; $('open').textContent = 'Play';
+}
+
+function startPlayback(d, t) {
+  if (hls) { hls.destroy(); hls = null; }
+  // Prefer hls.js: some browsers claim native HLS ("maybe") but can't play it.
+  if (d.kind === 'hls' && window.Hls && Hls.isSupported()) {
+    hls = new Hls(); hls.loadSource(d.play_url); hls.attachMedia(video);
+    hls.on(Hls.Events.ERROR, (_, e) => { if (e.fatal) showErr('Stream error: ' + e.details); });
+  } else {
+    video.src = d.play_url;
+  }
+  video.addEventListener('loadedmetadata', () => { if (t > 5) video.currentTime = t; video.play().catch(() => {}); }, { once: true });
+}
+
+video.addEventListener('playing', () => { if ($('err').textContent.startsWith('Playback')) showErr(''); });
+video.addEventListener('error', () => {
+  const codes = {3: 'the browser could not decode this video', 4: 'this format isn’t playable in the browser (try an .mp4, or convert .mkv/.avi with ffmpeg)'};
+  if (video.error && video.currentSrc && video.currentSrc !== location.href) showErr('Playback error: ' + (codes[video.error.code] || 'could not load the video'));
+});
+
+// ---------- subtitles
+async function pollJob() {
+  if (!job) return;
+  try {
+    const d = await (await fetch('/api/job/' + job)).json();
+    coverage = { chunk: d.chunk, done: d.done, working: d.working_on, total: d.total };
+    drawCoverage();
+    if (!manual && d.segments.length !== cues.length) setCues(d.segments);
+    const pct = d.total ? Math.round(100 * d.done.length / d.total) : null;
+    const st = { 'loading model': 'Loading speech model (first run downloads it)…', starting: 'Starting…',
+      working: `Making subtitles… ${pct ?? ''}${pct != null ? '%' : ''}`, done: 'Subtitles complete', error: 'Subtitle error: ' + d.error }[d.state];
+    $('state').textContent = manual ? 'Using your subtitle file' : [heardText(d), st].filter(Boolean).join(' · ');
+    if (d.state === 'done' || d.state === 'error') clearInterval(poll);
+  } catch (e) {}
+}
+
+function setCues(segs) {
+  cues = segs;
+  [...(track.cues || [])].forEach(c => track.removeCue(c));
+  for (const [s, e, text] of segs) {
+    const c = new VTTCue(Math.max(0, s + offset), Math.max(0.1, e + offset), text);
+    c.line = -2;
+    track.addCue(c);
+  }
+}
+
+let lastSent = 0;
+function sendPosition() {
+  if (!job) return;
+  lastSent = Date.now();
+  fetch(`/api/job/${job}/position`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ t: video.currentTime }) });
+}
+video.addEventListener('loadedmetadata', () => { if (current && isFinite(video.duration)) remember(current.source, current.title, video.duration); });
+video.addEventListener('pause', renderRecent);
+video.addEventListener('seeked', () => { sendPosition(); drawCoverage(); });
+video.addEventListener('timeupdate', () => {
+  if (Date.now() - lastSent > 10000) sendPosition();
+  drawCoverage();
+  if (current && video.currentTime > 5) {
+    const p = JSON.parse(localStorage.getItem('ruplayer.pos') || '{}');
+    p[current.source] = Math.floor(video.currentTime);
+    localStorage.setItem('ruplayer.pos', JSON.stringify(p));
+  }
+});
+
+function drawCoverage() {
+  const cv = $('covcanvas'), dur = video.duration || current?.duration;
+  cv.width = cv.clientWidth * devicePixelRatio;
+  const ctx = cv.getContext('2d'), W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  if (!dur) return;
+  const x = t => t / dur * W, c = coverage.chunk;
+  ctx.fillStyle = '#5fb37c66';
+  for (const i of coverage.done) ctx.fillRect(x(i * c), 0, Math.ceil(x(c)) + 1, H);
+  if (coverage.working != null) { ctx.fillStyle = '#e0b04a'; ctx.fillRect(x(coverage.working * c), 0, Math.ceil(x(c)), H); }
+  ctx.fillStyle = '#fff'; ctx.fillRect(x(video.currentTime) - 1, 0, 2 * devicePixelRatio, H);
+}
+$('cover').onclick = e => {
+  const dur = video.duration; if (!dur) return;
+  const r = $('cover').getBoundingClientRect();
+  video.currentTime = (e.clientX - r.left) / r.width * dur;
+};
+
+// ---------- controls
+function setOffset(v) { offset = Math.round(v * 10) / 10; $('offset').textContent = (offset > 0 ? '+' : '') + offset.toFixed(1) + 's'; setCues(cues); }
+$('minus').onclick = () => setOffset(offset - 0.25);
+$('plus').onclick = () => setOffset(offset + 0.25);
+function toggleSubs() { subsOn = !subsOn; track.mode = subsOn ? 'showing' : 'hidden'; $('toggle').textContent = subsOn ? 'On' : 'Off'; }
+$('toggle').onclick = toggleSubs;
+$('size').oninput = e => document.documentElement.style.setProperty('--cue', e.target.value + 'px');
+$('dl').onclick = () => { if (job) location.href = `/api/job/${job}/subs.srt`; };
+
+$('file').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  const segs = parseSubs(await f.text());
+  if (!segs.length) return showErr('No subtitles found in that file');
+  manual = true; setCues(segs); $('state').textContent = 'Using your subtitle file: ' + f.name;
+  e.target.value = '';
+};
+function parseSubs(text) {
+  const t = s => { const m = s.trim().replace(',', '.').match(/(?:(\d+):)?(\d+):(\d+)\.(\d+)/); return m ? (+m[1] || 0) * 3600 + +m[2] * 60 + +m[3] + +('0.' + m[4]) : null; };
+  return text.replace(/\r/g, '').split(/\n\s*\n/).map(b => {
+    const lines = b.split('\n'); const i = lines.findIndex(l => l.includes('-->'));
+    if (i < 0) return null;
+    const [a, z] = lines[i].split('-->');
+    return [t(a), t(z.split(' ').filter(Boolean)[0]), lines.slice(i + 1).join('\n').replace(/<[^>]+>/g, '').trim()];
+  }).filter(x => x && x[0] != null && x[2]);
+}
+
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' && e.target.type === 'text') return;
+  if (e.key === 's' || e.key === 'S') toggleSubs();
+  else if (e.key === '[') setOffset(offset - 0.25);
+  else if (e.key === ']') setOffset(offset + 0.25);
+  else if (e.key === 'f' || e.key === 'F') document.fullscreenElement ? document.exitFullscreen() : video.requestFullscreen();
+  else if (e.key === ' ' && e.target === document.body) { e.preventDefault(); video.paused ? video.play() : video.pause(); }
+  else if (e.key === 'ArrowRight' && e.target !== video) video.currentTime += 5;
+  else if (e.key === 'ArrowLeft' && e.target !== video) video.currentTime -= 5;
+});
+
+// ---------- recent list
+function recentList() { return JSON.parse(localStorage.getItem('ruplayer.recent') || '[]'); }
+function saveRecent(r) { localStorage.setItem('ruplayer.recent', JSON.stringify(r.slice(0, 12))); renderRecent(); }
+function remember(source, title, duration) {
+  const old = recentList().find(x => x.source === source) || {};
+  saveRecent([{ ...old, source, title, duration: duration || old.duration }, ...recentList().filter(x => x.source !== source)]);
+}
+// Audio language menu: auto-detect plus common film languages (names in English).
+const langName = c => { try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(c); } catch (e) { return c; } };
+const LANGS = ['ru', 'uk', 'en', 'fr', 'de', 'es', 'it', 'pt', 'pl', 'tr', 'ar', 'he', 'hi', 'ja', 'ko', 'zh', 'sv', 'nl', 'cs', 'el'];
+$('lang').innerHTML = '<option value="auto">Audio: auto-detect</option>' +
+  LANGS.map(c => [c, langName(c)]).sort((a, b) => a[1].localeCompare(b[1]))
+       .map(([c, n]) => `<option value="${c}">Audio: ${n}</option>`).join('');
+$('lang').value = localStorage.getItem('ruplayer.lang') || 'auto';
+$('lang').onchange = e => localStorage.setItem('ruplayer.lang', e.target.value);
+function heardText(d) {
+  if (d.language !== 'auto') return '';
+  const h = Object.entries(d.heard || {}), total = h.reduce((a, [, v]) => a + v, 0);
+  if (!total) return '';
+  return 'Heard: ' + h.sort((a, b) => b[1] - a[1]).filter(([, v]) => v / total >= 0.03)
+    .map(([c, v]) => `${langName(c)} ${Math.round(100 * v / total)}%`).join(', ');
+}
+$('model').value = localStorage.getItem('ruplayer.model') || 'medium';
+$('model').onchange = e => localStorage.setItem('ruplayer.model', e.target.value);
+
+function fmtTime(t) {
+  t = Math.floor(t || 0); const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, sec = t % 60;
+  return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(sec).padStart(2, '0');
+}
+function shortSource(src) {
+  if (/^https?:\/\//.test(src)) {
+    try { const u = new URL(src); const path = u.pathname.length > 28 ? '…' + u.pathname.slice(-26) : u.pathname; return u.host.replace(/^www\./, '') + path; }
+    catch (e) { return src; }
+  }
+  return src.split('/').pop();  // file on this Mac: just the file name
+}
+function renderRecent() {
+  const r = recentList(), pos = JSON.parse(localStorage.getItem('ruplayer.pos') || '{}');
+  if (!r.length) { $('recent').innerHTML = ''; return; }
+  $('recent').innerHTML = '<h2>Recent</h2><ul>' + r.map((x, i) => {
+    const at = pos[x.source] || 0, pct = x.duration && at > 5 ? Math.min(100, 100 * at / x.duration) : 0;
+    const prog = at > 5 ? `Resume ${fmtTime(at)}${x.duration ? ' / ' + fmtTime(x.duration) : ''}` : (x.duration ? fmtTime(x.duration) : '');
+    const icon = /^https?:/.test(x.source) ? '▶' : '🎞';
+    return `<li data-i="${i}" class="${current && current.source === x.source ? 'playing' : ''}" title="${esc(x.source)}">
+      <div class="icon">${icon}</div>
+      <div class="info"><div class="name">${esc(x.title)}</div><div class="where">${esc(shortSource(x.source))}</div></div>
+      <div class="prog">${prog}${pct ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>
+      <button class="del" data-del="${i}" title="Remove from list" aria-label="Remove ${esc(x.title)}">×</button></li>`;
+  }).join('') + '</ul>';
+  $('recent').querySelectorAll('li').forEach(li => li.onclick = e => {
+    const x = r[li.dataset.i];
+    if (e.target.dataset.del !== undefined) { saveRecent(r.filter(y => y.source !== x.source)); return; }
+    $('src').value = x.source; open(x.source); window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+}
+renderRecent();
+
+function showErr(m) { $('err').textContent = m; $('err').style.display = m ? 'block' : 'none'; }
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]); }
+window.addEventListener('resize', drawCoverage);
+</script>
+</body>
+</html>
