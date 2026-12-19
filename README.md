@@ -64,3 +64,9 @@ Keys: `S` subtitles on/off · `[` / `]` move subtitles 0.25 s earlier/later · `
   `ffmpeg -i film.mkv -c copy film.mp4`. If the audio codec isn't supported, add `-c:a aac`.
 - Set `MUMONI_CPU=1` to force CPU, or `PORT=…` to change the port.
 - The server only listens on 127.0.0.1.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The speech models and libraries it downloads have their own
+licenses (MIT, Apache-2.0, BSD and similar). It's up to you to respect the terms of the sites you
+stream from and the copyright of what you watch.
