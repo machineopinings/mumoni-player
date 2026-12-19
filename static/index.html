@@ -139,6 +139,7 @@ async function open(source, resumeAt) {
   source = source.trim();
   if (!source) return;
   showErr('');
+  if (recovery.timer && (!current || current.source !== source)) { clearTimeout(recovery.timer); recovery.timer = null; recovery.tries = 0; }
   $('open').disabled = true; $('open').textContent = 'Opening…';
   try {
     // Where to start: the given time, else wherever anyone last stopped (any device).
@@ -160,17 +161,53 @@ function startPlayback(d, t) {
   // Prefer hls.js: some browsers claim native HLS ("maybe") but can't play it.
   if (d.kind === 'hls' && window.Hls && Hls.isSupported()) {
     hls = new Hls(); hls.loadSource(d.play_url); hls.attachMedia(video);
-    hls.on(Hls.Events.ERROR, (_, e) => { if (e.fatal) showErr('Stream error: ' + e.details); });
+    hls.on(Hls.Events.ERROR, (_, e) => {
+      if (!e.fatal) return;
+      if (e.type === Hls.ErrorTypes.NETWORK_ERROR) streamTrouble(e.details);
+      else if (e.type === Hls.ErrorTypes.MEDIA_ERROR && !hls.triedMediaRecovery) { hls.triedMediaRecovery = true; hls.recoverMediaError(); }
+      else showErr('Stream error: ' + e.details);
+    });
   } else {
     video.src = d.play_url;
   }
   video.addEventListener('loadedmetadata', () => { if (t > 5) video.currentTime = t; video.play().catch(() => {}); }, { once: true });
 }
 
-video.addEventListener('playing', () => { if ($('err').textContent.startsWith('Playback')) showErr(''); });
+video.addEventListener('playing', () => { if (/^(Playback|Connection)/.test($('err').textContent)) showErr(''); });
 video.addEventListener('error', () => {
   const codes = {3: 'the browser could not decode this video', 4: 'this format isn’t playable in the browser (try an .mp4, or convert .mkv/.avi with ffmpeg)'};
-  if (video.error && video.currentSrc && video.currentSrc !== location.href) showErr('Playback error: ' + (codes[video.error.code] || 'could not load the video'));
+  if (!video.error || !video.currentSrc || video.currentSrc === location.href) return;
+  if (video.error.code === 2 && current && !hls) return streamTrouble('network error');  // lost connection
+  showErr('Playback error: ' + (codes[video.error.code] || 'could not load the video'));
+});
+
+// ---------- recovering a lost stream
+// A Wi-Fi blip, a slow site, the Mac waking from sleep or an expired stream address
+// stops playback. Try again from the same spot, waiting a little longer each time;
+// from the third try, open the film again (which gets a fresh stream address).
+const recovery = { tries: 0, at: 0, timer: null };
+function streamTrouble(what) {
+  if (!current || recovery.timer) return;
+  const at = video.currentTime || recovery.at;
+  if (recovery.tries >= 10) {
+    showErr('Lost the stream (' + what + '). Press Play to try again.');
+    recovery.tries = 0;
+    return;
+  }
+  recovery.tries++;
+  recovery.at = at;
+  const wait = Math.min(30, 2 * recovery.tries), source = current.source;
+  showErr(`Connection lost, reconnecting in ${wait} s… (try ${recovery.tries})`);
+  recovery.timer = setTimeout(() => {
+    recovery.timer = null;
+    if (!current || current.source !== source) return;  // a different film was opened meanwhile
+    if (hls && recovery.tries <= 2) hls.startLoad(at);
+    else open(source, at);
+  }, wait * 1000);
+}
+// Playing smoothly again for a while: forget the earlier tries.
+video.addEventListener('timeupdate', () => {
+  if (recovery.tries && !recovery.timer && video.currentTime > recovery.at + 20) recovery.tries = 0;
 });
 
 // ---------- subtitles

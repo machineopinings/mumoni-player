@@ -82,7 +82,10 @@ Safeguards, because anyone on your Wi-Fi can reach it in this mode:
 - Without `--lan` it only accepts connections from the Mac itself, as before.
 
 The first time, macOS may ask whether Python may accept incoming connections: choose **Allow**.
-The Mac has to stay awake and on the same network for the whole film.
+While a film plays on any device, the player keeps the Mac from going to sleep (its display can
+still turn off), and lets it sleep again 20 minutes after playback stops. Closing the lid on battery
+still puts it to sleep. If the connection drops (Wi-Fi blip, slow site, expired stream link), the
+player reconnects by itself and carries on from the same spot.
 
 ## Notes
 

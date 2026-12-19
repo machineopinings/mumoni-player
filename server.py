@@ -15,6 +15,7 @@ import mimetypes
 import os
 import re
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -614,6 +615,58 @@ def list_media_files(limit=300):
     return out[:limit]
 
 
+# ---------------------------------------------------------------- keeping the Mac awake
+
+class KeepAwake:
+    """While a film is playing on any device, stop the Mac from idle-sleeping (its
+    display may still turn off). Watching on a TV isn't activity on the Mac, so
+    without this it falls asleep mid-film and the TV's stream stops. Lets go
+    GRACE seconds after the last sign of playback, so a pause doesn't hold it forever."""
+    GRACE = 20 * 60
+
+    def __init__(self, command=None):
+        if command is None and shutil.which("caffeinate"):
+            # -i: no idle sleep; -w: also end if this server stops.
+            command = ["caffeinate", "-i", "-w", str(os.getpid())]
+        self.command, self.last, self.proc = command, 0.0, None
+        self.lock = threading.Lock()
+
+    def touch(self):
+        self.last = time.time()
+        self.tick()
+
+    def tick(self, now=None):
+        now = time.time() if now is None else now
+        with self.lock:
+            want = bool(self.command) and now - self.last < self.GRACE
+            running = self.proc is not None and self.proc.poll() is None
+            if want and not running:
+                self.proc = subprocess.Popen(self.command, stdin=subprocess.DEVNULL,
+                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                print("[awake] a film is playing: keeping the Mac awake (the display can still turn off)",
+                      flush=True)
+            elif running and not want:
+                self.stop()
+                print("[awake] nothing playing for a while: the Mac may sleep again", flush=True)
+
+    def stop(self):
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        self.proc = None
+
+    def watch(self):
+        while True:
+            time.sleep(30)
+            self.tick()
+
+
+AWAKE = KeepAwake()
+
+
 # ---------------------------------------------------------------- shared library
 # Recent films and where you stopped, kept by the server so every device sees the
 # same list: start on the Mac, carry on from the TV.
@@ -849,6 +902,7 @@ class Handler(BaseHTTPRequestHandler):
             d = self.body_json()
             source, t = str(d.get("source") or ""), float(d.get("t") or 0)
             if source:
+                AWAKE.touch()  # sent every 10 s while playing, on any device
                 lib_update(lambda lib: lib["pos"].__setitem__(source, int(t)))
             return self.send(200, {"ok": True})
         if u.path == "/api/library/remove":
@@ -915,6 +969,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, f.read(), mimetypes.guess_type(p)[0] or "application/octet-stream")
 
     def serve_file(self, path):
+        AWAKE.touch()
         size = os.path.getsize(path)
         ctype = mimetypes.guess_type(path)[0] or "video/mp4"
         if path.lower().endswith(".mkv"):
@@ -950,6 +1005,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def proxy(self, src, sid, target):
         """Fetch remote media with the headers the site needs, rewriting HLS playlists."""
+        AWAKE.touch()
         target = target or src["url"]
         tp = urllib.parse.urlparse(target)
         # Only the film's own servers (host and port, plus those its playlists point to).
@@ -1002,6 +1058,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     srv.daemon_threads = True
+    threading.Thread(target=AWAKE.watch, daemon=True).start()
     print(f"MuMoNi Player running at http://127.0.0.1:{PORT}", flush=True)
     if LAN:
         ip = lan_address()
@@ -1016,6 +1073,8 @@ def main():
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        AWAKE.stop()
 
 
 if __name__ == "__main__":
