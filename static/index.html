@@ -21,6 +21,13 @@
   button.primary { background:var(--accent); color:#1a1408; border-color:var(--accent); font-weight:600; }
   button:disabled { opacity:.5; cursor:default; }
   .hint { color:var(--muted); font-size:12px; margin:6px 2px 16px; }
+  .row.names { margin-top:8px; }
+  #names { font-size:13px; padding:8px 12px; }
+  #suggest { margin:6px 2px 0; font-size:12px; color:var(--muted); display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  #suggest:empty { display:none; }
+  #suggest button { padding:3px 9px; font-size:12px; border-radius:12px; }
+  #suggest button i { font-style:normal; color:var(--muted); margin-left:4px; }
+  body.tv #suggest button { font-size:16px; padding:6px 12px; }
   #stage { background:#000; border-radius:10px; overflow:hidden; aspect-ratio:16/9; height:56.25vw; max-height:calc(1180px * .5625); display:flex; align-items:center; justify-content:center; }
   video { width:100%; height:100%; background:#000; }
   video::cue { background:rgba(0,0,0,.72); color:#fff; font-size:var(--cue, 26px); line-height:1.3; }
@@ -85,7 +92,13 @@
     </select>
     <button class="primary" id="open">Play</button>
   </div>
-  <div class="hint">Works with direct video links (.mp4, .m3u8), most video pages (via yt-dlp), and files on this Mac — in Finder, select a file and press <kbd>⌥⌘C</kbd> to copy its path. Subtitles start from wherever you are watching and fill in as you go. The spoken language is detected line by line; pick it yourself if you know it.</div>
+  <div class="row names">
+    <input id="names" type="text" maxlength="300" autocomplete="off" spellcheck="false"
+      placeholder="Names in this film, optional (e.g. Charlie Brown, Snoopy, Pig-Pen)"
+      title="Subtitle words that sound like one of these are spelled this way. Saved with the film.">
+  </div>
+  <div id="suggest"></div>
+  <div class="hint">Works with direct video links (.mp4, .m3u8), most video pages (via yt-dlp), and files on this Mac — in Finder, select a file and press <kbd>⌥⌘C</kbd> to copy its path. Subtitles start from wherever you are watching and fill in as you go. The spoken language is detected line by line; pick it yourself if you know it. If names come out wrong, list them in the second box: words that sound like them are corrected at once.</div>
   <div id="err"></div>
 
   <div id="stage"><video id="video" controls playsinline></video></div>
@@ -135,6 +148,50 @@ async function api(path, body) {
 $('open').onclick = () => open($('src').value);
 $('src').addEventListener('keydown', e => { if (e.key === 'Enter') open($('src').value); });
 
+// ---------- names, saved per film
+// Subtitle words that sound like a listed name are corrected by the server when it
+// sends subtitles, so changing the list takes effect at once (nothing is redone).
+// The box shows the names of the film in the address box: typing a different address
+// swaps in that film's names (or clears the box), unless you typed names yourself.
+let namesOwner = null, cuesNames = '', namesTimer = null;
+function savedNames(source) {
+  const x = library && library.recent.find(r => r.source === source);
+  return (x && x.names) || '';
+}
+function showNames(source, names) { $('names').value = names; namesOwner = source; }
+$('src').addEventListener('input', () => {
+  const s = $('src').value.trim();
+  if (namesOwner !== null && namesOwner !== s) showNames(s, savedNames(s));
+});
+async function saveNames() {
+  clearTimeout(namesTimer);
+  if (!current || current.source !== $('src').value.trim()) return;  // names for a film not open yet: sent when it opens
+  try {
+    const d = await api('/api/names', { source: current.source, names: $('names').value });
+    current.names = d.names;
+    refreshSubs();
+    loadLibrary();
+  } catch (e) { showErr(e.message); }
+}
+$('names').addEventListener('input', () => { clearTimeout(namesTimer); namesTimer = setTimeout(saveNames, 800); });
+$('names').addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  if (current && current.source === $('src').value.trim()) saveNames(); else open($('src').value);
+});
+// Names Whisper seems to have heard: click one to add it, then correct its spelling.
+function showSuggestions(list) {
+  const box = $('suggest');
+  if (!list || !list.length || manual) { box.innerHTML = ''; return; }
+  box.innerHTML = '<span>Names heard so far (click to add, then fix the spelling):</span>' +
+    list.map(([n, c]) => `<button data-name="${esc(n)}" title="Heard ${c} times">${esc(n)}<i>${c}</i></button>`).join('');
+  for (const b of box.querySelectorAll('button')) b.onclick = () => {
+    const el = $('names'), name = b.dataset.name, before = el.value.replace(/[\s,]+$/, '');
+    el.value = before ? before + ', ' + name : name;
+    el.focus(); el.setSelectionRange(el.value.length - name.length, el.value.length);  // ready to retype
+    clearTimeout(namesTimer); namesTimer = setTimeout(saveNames, 800);
+  };
+}
+
 async function open(source, resumeAt) {
   source = source.trim();
   if (!source) return;
@@ -143,9 +200,11 @@ async function open(source, resumeAt) {
   $('open').disabled = true; $('open').textContent = 'Opening…';
   try {
     // Where to start: the given time, else wherever anyone last stopped (any device).
-    const d = await api('/api/open', { source, model: $('model').value, language: $('lang').value, t: resumeAt === undefined ? null : resumeAt });
+    const d = await api('/api/open', { source, model: $('model').value, language: $('lang').value, names: $('names').value,
+                                        t: resumeAt === undefined ? null : resumeAt });
     const t = resumeAt !== undefined ? resumeAt : (d.resume || 0);
     current = Object.assign({ source: source }, d);
+    showNames(source, d.names || ''); showSuggestions([]);
     loadLibrary();
     $('title').innerHTML = `<b>${esc(d.title)}</b>`;
     manual = false; setCues([]);
@@ -211,13 +270,15 @@ video.addEventListener('timeupdate', () => {
 });
 
 // ---------- subtitles
+function refreshSubs() { return pollJob(); }  // also after subtitles are complete (polling has stopped)
 async function pollJob() {
   if (!job) return;
   try {
     const d = await (await fetch('/api/job/' + job)).json();
     coverage = { chunk: d.chunk, done: d.done, working: d.working_on, total: d.total };
     drawCoverage();
-    if (!manual && d.segments.length !== cues.length) setCues(d.segments);
+    if (!manual && (d.segments.length !== cues.length || d.names !== cuesNames)) { cuesNames = d.names; setCues(d.segments); }
+    showSuggestions(d.suggested_names);
     const pct = d.total ? Math.round(100 * d.done.length / d.total) : null;
     const st = { 'loading model': 'Loading speech model (first run downloads it)…', starting: 'Starting…',
       working: `Making subtitles… ${pct != null ? pct + '%' : ''}`, done: 'Subtitles complete', error: 'Subtitle error: ' + d.error }[d.state];
@@ -406,7 +467,7 @@ function renderLists() {
         return;
       }
       const src = x.source || x.path;
-      $('src').value = src; open(src); window.scrollTo(0, 0);
+      $('src').value = src; $('names').value = savedNames(src); open(src); window.scrollTo(0, 0);
     };
     li.onclick = go;
     li.onkeydown = e => { if (e.key === 'Enter') go(e); };  // TV remote OK button

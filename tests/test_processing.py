@@ -1,6 +1,7 @@
 """The fiddly parts of turning speech into subtitles, tested without a speech model."""
 import hashlib
 import json
+import re
 import threading
 from types import SimpleNamespace as NS
 
@@ -205,3 +206,69 @@ def test_srt_and_vtt():
     assert server.to_srt(segs) == ("1\n00:00:01,500 --> 00:00:03,250\nHello.\n\n"
                                    "2\n01:01:01,000 --> 01:01:02,500\nLater.\n")
     assert server.to_vtt(segs).startswith("WEBVTT\n\n00:00:01.500 --> 00:00:03.250\nHello.\n")
+
+
+# ------------------------------------------------------------------ names
+
+NAMES = "Charlie Brown, Snoopy, Lucy, Pig-Pen, Peppermint Patty, Marcie"
+
+
+def test_names_are_tidied():
+    assert server.normalize_names("  Charlie  Brown,Snoopy ;\n Pig-Pen,, ") == "Charlie Brown, Snoopy, Pig-Pen"
+    assert server.normalize_names(None) == ""
+
+
+def test_long_name_lists_are_cut_at_a_whole_name():
+    names = server.normalize_names(", ".join(f"Name{n:03d}" for n in range(100)))
+    assert len(names) <= server.NAMES_MAX and re.fullmatch(r"(Name\d{3}, )*Name\d{3}", names)
+
+
+def test_sound_shape_matches_misheard_names():
+    assert server.sound_shape("Big Ben") == server.sound_shape("Pig-Pen")
+    assert server.sound_shape("Peppermint Petty") == server.sound_shape("Peppermint Patty")
+    assert server.sound_shape("Marcy") == server.sound_shape("Marcie")
+    assert server.sound_shape("Snoopy") != server.sound_shape("Sally")
+
+
+@pytest.mark.parametrize("before, after", [
+    ("You look cool, Big Ben.", "You look cool, Pig-Pen."),
+    ("Big Ben.", "Pig-Pen."),
+    ("This is Peppermint Petty. How are you?", "This is Peppermint Patty. How are you?"),
+    ("I'll think about it, Marcy.", "I'll think about it, Marcie."),
+    ("That's Marcy's book.", "That's Marcie's book."),
+    ("Big-Ben is here", "Pig-Pen is here"),
+])
+def test_misheard_names_are_fixed(before, after):
+    assert server.fix_names(before, NAMES) == after
+
+
+@pytest.mark.parametrize("text", [
+    "What a lousy day.",            # lower case: not a name
+    "Charlie Brown, come out!",     # already right
+    "Gekyl-Berefin",                # other names keep their spelling and hyphen
+    "Hello, Chuck.",
+    "Snow? Snow!",
+])
+def test_everything_else_is_left_alone(text):
+    assert server.fix_names(text, NAMES) == text
+
+
+def test_no_names_no_changes():
+    assert server.fix_names("You look cool, Big Ben.", "") == "You look cool, Big Ben."
+
+
+def test_suggests_names_heard_in_the_subtitles():
+    segs = [[0, 1, t] for t in [
+        "Charlie Brown, come out!", "Where is Charlie Brown?", "You look cool, Big Ben.", "Big Ben.",
+        "Hello, Linus.", "Thank you, Linus.", "Snow? Snow!", "I like snow.", "Oh, hello.", "Monday, then. See you Monday.",
+        "Go, Franklin!"]]
+    got = [n for n, _ in server.suggest_names(segs)]
+    assert got[:3] == ["Big Ben", "Charlie Brown", "Linus"]  # most heard first (ties alphabetical)
+    assert "Snow" not in got        # also written in lower case: a word, not a name
+    assert "Monday" not in got and "Oh" not in got
+    assert "Franklin" not in got    # heard only once
+
+
+def test_suggestions_leave_out_names_already_listed():
+    segs = [[0, 1, t] for t in ["You look cool, Big Ben.", "Big Ben.", "Hi, Linus.", "Bye, Linus."]]
+    assert [n for n, _ in server.suggest_names(segs, "Pig-Pen")] == ["Linus"]  # Big Ben sounds like Pig-Pen

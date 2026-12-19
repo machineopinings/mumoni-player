@@ -247,6 +247,20 @@ def test_position_saved_on_one_device_resumes_on_another(setup, signed_in_tv):
     assert setup["mac"]("/api/open", {"source": setup["film"], "generate": False})[1]["resume"] == 2
 
 
+def test_names_are_saved_with_the_film(setup, signed_in_tv):
+    body = setup["mac"]("/api/open", {"source": setup["film"], "generate": False,
+                                      "names": " Charlie  Brown,Snoopy "})[1]
+    assert body["names"] == "Charlie Brown, Snoopy"
+    # Opened again on another device without sending names: the saved ones come back.
+    assert signed_in_tv("/api/open", {"source": setup["film"], "generate": False})[1]["names"] == "Charlie Brown, Snoopy"
+    # Changed from the names box.
+    assert signed_in_tv("/api/names", {"source": setup["film"], "names": "Pig-Pen"})[1]["names"] == "Pig-Pen"
+    entry = next(x for x in setup["mac"]("/api/library")[1]["recent"] if x["source"] == setup["film"])
+    assert entry["names"] == "Pig-Pen"
+    # Cleared on purpose: stays cleared.
+    assert setup["mac"]("/api/open", {"source": setup["film"], "generate": False, "names": ""})[1]["names"] == ""
+
+
 def test_only_this_computer_can_import_into_the_library(signed_in_tv):
     assert signed_in_tv("/api/library/import", {"recent": [{"source": "/etc/passwd"}]})[0] == 403
 

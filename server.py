@@ -286,6 +286,132 @@ def split_segment(seg, offset):
     return [(offset + c[0].start, offset + c[-1].end, "".join(x.word for x in c).strip()) for c in cues]
 
 
+# ---------------------------------------------------------------- names
+# Whisper often mishears names ("Pig-Pen" as "Big Ben"). You list a film's names
+# once; finished subtitles are then corrected wherever a word sounds like one of
+# them. Whisper itself never sees the list (as a prompt it forced the words into
+# unrelated lines and invented lines over music). Saved subtitles stay as Whisper
+# made them; the fixes are applied when they're shown or downloaded.
+
+NAMES_MAX = 300  # characters
+
+
+def normalize_names(text):
+    """ "  Charlie  Brown,Snoopy ;\n Pig-Pen" -> "Charlie Brown, Snoopy, Pig-Pen" """
+    items = [re.sub(r"\s+", " ", x).strip(" .") for x in re.split(r"[,;\n]", str(text or ""))]
+    out = ""
+    for item in (x for x in items if x):
+        nxt = f"{out}, {item}" if out else item
+        if len(nxt) > NAMES_MAX:
+            break
+        out = nxt
+    return out
+
+
+_VOICED = str.maketrans("bdgvzq", "ptkfsk")
+
+
+def sound_shape(text):
+    """Consonant sounds, with easily misheard pairs (b/p, d/t, g/k, v/f, z/s) made
+    equal and vowels dropped: "Big Ben" and "Pig-Pen" are both "pkpn"."""
+    t = re.sub(r"[^a-z]", "", text.lower())
+    for a, b in (("sch", "sh"), ("ph", "f"), ("ck", "k"), ("qu", "kw"), ("x", "ks"), ("c", "k")):
+        t = t.replace(a, b)
+    t = re.sub(r"[aeiouyw]", "", t).translate(_VOICED)
+    return re.sub(r"(.)\1+", r"\1", t)
+
+
+# Runs of capitalized words: "Peppermint Petty", "Big Ben", "Charlie Brown".
+_CAPS = re.compile(r"\b[A-Z][a-z]*(?:['’][a-z]+)?(?:[ -][A-Z][a-z]*(?:['’][a-z]+)?)*\b")
+_POSSESSIVE = re.compile(r"(['’]s)$")
+
+
+def fix_names(text, names):
+    """Replace capitalized words that sound like one of `names` with its spelling.
+    Only capitalized words are touched (Whisper capitalizes what it takes for a
+    name), so "lousy" never turns into "Lucy"."""
+    wanted = [(n, sound_shape(n)) for n in (x.strip() for x in names.split(",")) if n]
+    wanted = [(n, sh) for n, sh in wanted if len(sh) >= 3]  # too short to tell apart
+    if not wanted:
+        return text
+    exact = {n.lower() for n, _ in wanted}
+
+    def fix_run(m):
+        bits = re.split(r"([ -])", m.group(0))
+        tokens, seps = bits[0::2], bits[1::2] + [""]  # seps[k] follows tokens[k]
+        out, i = "", 0
+        while i < len(tokens):
+            hit = None
+            for n, sh in wanted:
+                parts = len(re.split(r"[ -]", n))
+                for span in sorted({parts, 1, parts + 1}, reverse=True):
+                    cand = tokens[i:i + span]
+                    if len(cand) < span:
+                        continue
+                    tail = _POSSESSIVE.search(cand[-1])
+                    joined = " ".join(cand[:-1] + [_POSSESSIVE.sub("", cand[-1])])
+                    if joined.lower() not in exact and sound_shape(joined) == sh:
+                        hit = (n + (tail.group(1) if tail else ""), span)
+                        break
+                if hit:
+                    break
+            if hit:
+                out += hit[0] + seps[i + hit[1] - 1]
+                i += hit[1]
+            else:
+                out += tokens[i] + seps[i]
+                i += 1
+        return out
+    return _CAPS.sub(fix_run, text)
+
+
+# Capitalized words that are not names.
+_NOT_NAMES = set("""i i'm i'll i've i'd ok okay mr mrs ms miss mister sir madam god lord hello hi hey oh ah
+wow hooray yes no mom dad mommy daddy mama papa monday tuesday wednesday thursday friday saturday sunday
+january february march april may june july august september october november december christmas
+english russian french german spanish""".split())
+
+
+def suggest_names(segments, names="", limit=12):
+    """Names Whisper seems to have heard, most frequent first, for the names box:
+    capitalized words seen mid-sentence at least once and at least twice in all,
+    and never written in lower case. Leaves out names already listed (or sounding
+    like one)."""
+    lower_words = set()
+    counts, mid = {}, {}
+    for _, _, text in segments:
+        lower_words.update(w for w in re.findall(r"\b[a-z][a-z'’]*\b", text))
+        for m in _CAPS.finditer(text):
+            run = m.group(0)
+            words = re.split(r"[ -]", run)
+            while words and words[0].lower() in _NOT_NAMES:  # "Hello Charlie" -> "Charlie"
+                words = words[1:]
+            if not words:
+                continue
+            run = " ".join(words) if len(words) < len(re.split(r"[ -]", m.group(0))) else run
+            run = _POSSESSIVE.sub("", run)
+            before = text[:m.start()].rstrip(" \"'«—-–")
+            at_start = not before or before[-1] in ".!?…:"
+            counts[run] = counts.get(run, 0) + 1
+            if not at_start:
+                mid[run] = mid.get(run, 0) + 1
+    listed = [x.strip() for x in names.split(",") if x.strip()]
+    shapes = {sound_shape(x) for x in listed}
+    listed_low = {x.lower() for x in listed}
+    out = []
+    for run, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])):
+        if n < 2 or not mid.get(run) or len(run) < 3:
+            continue
+        if run.lower() in _NOT_NAMES or (" " not in run and run.lower() in lower_words):
+            continue
+        if run.lower() in listed_low or sound_shape(run) in shapes:
+            continue
+        out.append([run, n])
+        if len(out) == limit:
+            break
+    return out
+
+
 # ---------------------------------------------------------------- subtitle jobs
 
 JOBS = {}
@@ -295,6 +421,7 @@ _jobs_lock = threading.Lock()
 class Job:
     def __init__(self, jid, src, model, language="auto"):
         self.id, self.src, self.model, self.language = jid, src, model, language
+        self.source = None  # the film as the library knows it (for its names)
         self.heard = {}  # language code -> seconds of speech, for auto mode
         self.duration = src.get("duration")
         self.total = int(-(-self.duration // CHUNK)) if self.duration else None
@@ -696,11 +823,31 @@ def lib_update(fn):
         return d
 
 
-def lib_touch(source, title, duration):
+def lib_touch(source, title, duration, names=None):
     def f(d):
         old = next((x for x in d["recent"] if x["source"] == source), {})
-        d["recent"] = [{**old, "source": source, "title": title, "duration": duration or old.get("duration")}] + \
-                      [x for x in d["recent"] if x["source"] != source]
+        new = {**old, "source": source, "title": title, "duration": duration or old.get("duration")}
+        if names is not None:
+            new["names"] = names
+        if not new.get("names"):
+            new.pop("names", None)
+        d["recent"] = [new] + [x for x in d["recent"] if x["source"] != source]
+    lib_update(f)
+
+
+def film_names(source):
+    """The names listed for a film in the names box ("" if none)."""
+    return next((x.get("names", "") for x in lib_load()["recent"] if x["source"] == source), "")
+
+
+def set_film_names(source, names):
+    def f(d):
+        for x in d["recent"]:
+            if x["source"] == source:
+                if names:
+                    x["names"] = names
+                else:
+                    x.pop("names", None)
     lib_update(f)
 
 
@@ -820,6 +967,7 @@ class Handler(BaseHTTPRequestHandler):
             if remote and is_local_file_source(x["source"]) and not allowed_file(x["source"]):
                 # Opened on the Mac from outside the media folders: show it, but not where it is.
                 item.update(source="", locked=True)
+                item.pop("names", None)
             recent.append(item)
         files = [dict(path=f["path"], name=f["name"], pos=d["pos"].get(f["path"], 0))
                  for f in list_media_files()]
@@ -860,12 +1008,16 @@ class Handler(BaseHTTPRequestHandler):
                 job = JOBS.get(m.group(1))
                 if not job:
                     return self.send(404, {"error": "no such job"})
+                st = job.status()
+                names = film_names(job.source) if job.source else ""
+                raw = st["segments"]
+                st["segments"] = [[a, b, fix_names(t, names)] for a, b, t in raw]
                 if m.group(2):
-                    segs = job.status()["segments"]
-                    body = to_srt(segs) if m.group(2) == "srt" else to_vtt(segs)
+                    body = to_srt(st["segments"]) if m.group(2) == "srt" else to_vtt(st["segments"])
                     return self.send(200, body, "text/plain; charset=utf-8", {
                         "Content-Disposition": f'attachment; filename="subtitles_en.{m.group(2)}"'})
-                return self.send(200, job.status())
+                st["names"], st["suggested_names"] = names, suggest_names(raw, names)
+                return self.send(200, st)
             m = re.match(r"^/media/(\w+)$", u.path)
             if m and m.group(1) in SOURCES and "path" in SOURCES[m.group(1)]:
                 path = SOURCES[m.group(1)]["path"]
@@ -905,6 +1057,11 @@ class Handler(BaseHTTPRequestHandler):
                 AWAKE.touch()  # sent every 10 s while playing, on any device
                 lib_update(lambda lib: lib["pos"].__setitem__(source, int(t)))
             return self.send(200, {"ok": True})
+        if u.path == "/api/names":  # the names box changed: fixes apply at once, nothing is redone
+            d = self.body_json()
+            source, names = str(d.get("source") or ""), normalize_names(d.get("names"))
+            set_film_names(source, names)
+            return self.send(200, {"names": names})
         if u.path == "/api/library/remove":
             source = str(self.body_json().get("source") or "")
             lib_update(lambda lib: (lib.__setitem__("recent", [x for x in lib["recent"] if x["source"] != source]),
@@ -941,15 +1098,18 @@ class Handler(BaseHTTPRequestHandler):
             SOURCES[sid] = src
             play = f"/media/{sid}" if "path" in src else f"/proxy/{sid}"
             source = d["source"].strip()
-            lib_touch(source, src["title"], src.get("duration"))
+            # The film's names: as sent, else what was saved for it last time.
+            names = None if d.get("names") is None else normalize_names(d["names"])
+            lib_touch(source, src["title"], src.get("duration"), names)
             resume = lib_load()["pos"].get(source, 0)
             resp = dict(sid=sid, title=src["title"], kind=src["kind"], play_url=play,
-                        duration=src.get("duration"), resume=resume)
+                        duration=src.get("duration"), resume=resume, names=film_names(source))
             language = (d.get("language") or "auto").lower()
             if language != "auto" and language not in LANGUAGES:
                 return self.send(400, {"error": f"Unknown language code: {language}"})
             if d.get("generate", True):
                 job = get_job(src, key, d.get("model") or "medium", language)
+                job.source = source
                 job.position = float(d["t"]) if d.get("t") is not None else float(resume)
                 resp["job"] = job.id
             return self.send(200, resp)

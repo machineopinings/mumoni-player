@@ -44,6 +44,11 @@ The first `./start.sh` creates `.venv/` and installs `requirements.txt`. Later r
   Short lines (under 2.5 s: names, shouts) get the film's main language. If you know the language,
   choosing it is a little faster and avoids misdetections. Russian reuses subtitles made before
   auto-detect existed.
+- **Names:** Whisper often mishears names ("Pig-Pen" as "Big Ben"). List a film's names in the second
+  box and any subtitle word that sounds like one of them is spelled your way, straight away, nothing
+  redone. Below the box, the player suggests names it heard (click one, then fix its spelling). The
+  list is saved with the film; the saved subtitles stay as Whisper made them, and downloaded .srt
+  files include the fixes. It only fixes names: a mistranslated word stays as it is.
 - **Recent** lists films you've opened, with where you left off; click one to resume, × to remove it.
   Films in your `~/Movies` folder are listed too, so you can pick one without typing.
 - Already have English subtitles? Use **Load .srt/.vtt** to show those instead.
