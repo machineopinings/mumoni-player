@@ -3,7 +3,7 @@
 __pycache__/
 *.pyc
 
-# Generated subtitles (per machine)
+# Generated subtitles, shared library, network access code (per machine)
 cache/
 
 .DS_Store

@@ -8,4 +8,4 @@ if [ ! -x .venv/bin/python ]; then
 fi
 command -v ffmpeg >/dev/null || { echo "ffmpeg is required: brew install ffmpeg"; exit 1; }
 (sleep 1.5; open "http://127.0.0.1:${PORT:-8765}") &
-exec .venv/bin/python server.py
+exec .venv/bin/python server.py "$@"

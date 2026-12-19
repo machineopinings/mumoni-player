@@ -5,6 +5,7 @@
 <title>MuMoNi Player — Multilingual Movie Night</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
 <style>
   :root { --bg:#111214; --panel:#1b1d21; --line:#2c2f35; --text:#e8e6e3; --muted:#9a9ca1; --accent:#e0b04a; --ok:#5fb37c; }
   * { box-sizing:border-box; }
@@ -34,22 +35,37 @@
   .controls button, .controls label.btn { padding:6px 10px; }
   #offset { min-width:56px; text-align:center; font-variant-numeric:tabular-nums; }
   #err { color:#ff8a7a; margin:8px 2px; display:none; }
-  #recent { margin-top:22px; }
-  #recent h2 { font-size:12px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.08em; margin:0 0 8px 2px; }
-  #recent ul { list-style:none; margin:0; padding:0; border:1px solid var(--line); border-radius:10px; overflow:hidden; background:var(--panel); }
-  #recent li { display:grid; grid-template-columns:36px 1fr auto 32px; gap:12px; align-items:center; padding:10px 12px; cursor:pointer; border-top:1px solid var(--line); }
-  #recent li:first-child { border-top:none; }
-  #recent li:hover { background:#22252a; }
-  #recent li.playing { background:#26231b; }
-  #recent .icon { width:36px; height:36px; border-radius:8px; background:#2a2d33; display:flex; align-items:center; justify-content:center; color:var(--accent); font-size:14px; }
-  #recent .info { min-width:0; }
-  #recent .name { color:var(--text); font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  #recent .where { color:var(--muted); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  #recent .prog { width:170px; white-space:nowrap; text-align:right; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
-  #recent .bar { height:3px; background:#33363c; border-radius:2px; margin-top:5px; overflow:hidden; }
-  #recent .bar i { display:block; height:100%; background:var(--accent); }
-  #recent .del { border:none; background:none; color:var(--muted); font-size:16px; padding:4px; border-radius:6px; cursor:pointer; }
-  #recent .del:hover { color:var(--text); background:#33363c; }
+  .list { margin-top:22px; }
+  #share { margin-top:22px; padding:14px 16px; background:var(--panel); border:1px solid var(--line); border-radius:10px; color:var(--muted); font-size:13px; display:none; gap:18px; align-items:center; }
+  #share b { color:var(--text); }
+  #share code { color:var(--accent); font-size:15px; }
+  #share .qr { background:#fff; padding:6px; border-radius:6px; line-height:0; }
+  #share .qr svg { width:110px; height:110px; }
+  #recent li.locked { opacity:.45; cursor:default; }
+  /* TV browsers: everything bigger, readable from the sofa */
+  body.tv { font-size:20px; }
+  body.tv main { max-width:none; padding:24px 48px; }
+  body.tv h1 { font-size:28px; }
+  body.tv .hint { display:none; }
+  body.tv select, body.tv button, body.tv input[type=text] { font-size:20px; padding:14px 18px; }
+  body.tv .list li { padding:18px; }
+  body.tv .list .name { font-size:22px; }
+  body.tv .list .where, body.tv .list .prog, body.tv .status { font-size:16px; }
+  .list h2 { font-size:12px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.08em; margin:0 0 8px 2px; }
+  .list ul { list-style:none; margin:0; padding:0; border:1px solid var(--line); border-radius:10px; overflow:hidden; background:var(--panel); }
+  .list li { display:grid; grid-template-columns:36px 1fr auto 32px; gap:12px; align-items:center; padding:10px 12px; cursor:pointer; border-top:1px solid var(--line); }
+  .list li:first-child { border-top:none; }
+  .list li:hover { background:#22252a; }
+  .list li.playing { background:#26231b; }
+  .list .icon { width:36px; height:36px; border-radius:8px; background:#2a2d33; display:flex; align-items:center; justify-content:center; color:var(--accent); font-size:14px; }
+  .list .info { min-width:0; }
+  .list .name { color:var(--text); font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .list .where { color:var(--muted); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .list .prog { width:170px; white-space:nowrap; text-align:right; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
+  .list .bar { height:3px; background:#33363c; border-radius:2px; margin-top:5px; overflow:hidden; }
+  .list .bar i { display:block; height:100%; background:var(--accent); }
+  .list .del { border:none; background:none; color:var(--muted); font-size:16px; padding:4px; border-radius:6px; cursor:pointer; }
+  .list .del:hover { color:var(--text); background:#33363c; }
   kbd { background:#2a2c31; border:1px solid #3a3d44; border-radius:4px; padding:0 5px; font-size:11px; }
 </style>
 </head>
@@ -83,7 +99,9 @@
     <div class="group"><span><kbd>S</kbd> subs · <kbd>[</kbd> <kbd>]</kbd> sync · <kbd>←</kbd> <kbd>→</kbd> 5s · <kbd>F</kbd> fullscreen</span></div>
   </div>
 
-  <div id="recent"></div>
+  <div id="recent" class="list"></div>
+  <div id="files" class="list"></div>
+  <div id="share"></div>
 </main>
 
 <script>
@@ -94,6 +112,16 @@ let offset = 0, subsOn = true, coverage = { chunk: 60, done: [], working: null }
 let track = video.addTextTrack('subtitles', 'English', 'en');
 track.mode = 'showing';
 
+// ---------- talking to the server
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (r.status === 401) { location.href = '/login'; throw new Error('Access code needed'); }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || 'Request failed');
+  return d;
+}
+
 // ---------- opening a source
 $('open').onclick = () => open($('src').value);
 $('src').addEventListener('keydown', e => { if (e.key === 'Enter') open($('src').value); });
@@ -103,15 +131,12 @@ async function open(source, resumeAt) {
   if (!source) return;
   showErr('');
   $('open').disabled = true; $('open').textContent = 'Opening…';
-  const saved = JSON.parse(localStorage.getItem('ruplayer.pos') || '{}');
-  const t = resumeAt ?? saved[source] ?? 0;
   try {
-    const r = await fetch('/api/open', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ source, model: $('model').value, language: $('lang').value, t }) });
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.error || 'Could not open that');
+    // Where to start: the given time, else wherever anyone last stopped (any device).
+    const d = await api('/api/open', { source, model: $('model').value, language: $('lang').value, t: resumeAt ?? null });
+    const t = resumeAt ?? d.resume ?? 0;
     current = { source, ...d };
-    remember(source, d.title, d.duration);
+    loadLibrary();
     $('title').innerHTML = `<b>${esc(d.title)}</b>`;
     manual = false; setCues([]);
     startPlayback(d, t);
@@ -172,17 +197,19 @@ function sendPosition() {
   fetch(`/api/job/${job}/position`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ t: video.currentTime }) });
 }
-video.addEventListener('loadedmetadata', () => { if (current && isFinite(video.duration)) remember(current.source, current.title, video.duration); });
-video.addEventListener('pause', renderRecent);
+let lastSaved = 0;
+function savePosition(refresh) {
+  if (!current || video.currentTime < 5) return;
+  lastSaved = Date.now();
+  api('/api/position', { source: current.source, t: video.currentTime })
+    .then(() => refresh && loadLibrary()).catch(() => {});
+}
+video.addEventListener('pause', () => savePosition(true));
 video.addEventListener('seeked', () => { sendPosition(); drawCoverage(); });
 video.addEventListener('timeupdate', () => {
   if (Date.now() - lastSent > 10000) sendPosition();
   drawCoverage();
-  if (current && video.currentTime > 5) {
-    const p = JSON.parse(localStorage.getItem('ruplayer.pos') || '{}');
-    p[current.source] = Math.floor(video.currentTime);
-    localStorage.setItem('ruplayer.pos', JSON.stringify(p));
-  }
+  if (Date.now() - lastSaved > 10000) savePosition(false);
 });
 
 function drawCoverage() {
@@ -238,14 +265,20 @@ document.addEventListener('keydown', e => {
   else if (e.key === ' ' && e.target === document.body) { e.preventDefault(); video.paused ? video.play() : video.pause(); }
   else if (e.key === 'ArrowRight' && e.target !== video) video.currentTime += 5;
   else if (e.key === 'ArrowLeft' && e.target !== video) video.currentTime -= 5;
+  // TV remote buttons
+  else if (e.key === 'MediaPlayPause') video.paused ? video.play() : video.pause();
+  else if (e.key === 'MediaPlay') video.play();
+  else if (e.key === 'MediaPause' || e.key === 'MediaStop') video.pause();
+  else if (e.key === 'MediaFastForward' || e.key === 'MediaTrackNext') video.currentTime += 30;
+  else if (e.key === 'MediaRewind' || e.key === 'MediaTrackPrevious') video.currentTime -= 30;
 });
 
 // ---------- recent list
-function recentList() { return JSON.parse(localStorage.getItem('ruplayer.recent') || '[]'); }
-function saveRecent(r) { localStorage.setItem('ruplayer.recent', JSON.stringify(r.slice(0, 12))); renderRecent(); }
-function remember(source, title, duration) {
-  const old = recentList().find(x => x.source === source) || {};
-  saveRecent([{ ...old, source, title, duration: duration || old.duration }, ...recentList().filter(x => x.source !== source)]);
+// Recent films and resume points live on the server, so every device shares them.
+let library = { recent: [], files: [], media_dirs: [] };
+async function loadLibrary() {
+  try { library = await api('/api/library'); } catch (e) { return; }
+  renderLists();
 }
 // Audio language menu: auto-detect plus common film languages (names in English).
 const langName = c => { try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(c); } catch (e) { return c; } };
@@ -276,26 +309,81 @@ function shortSource(src) {
   }
   return src.split('/').pop();  // file on this Mac: just the file name
 }
-function renderRecent() {
-  const r = recentList(), pos = JSON.parse(localStorage.getItem('ruplayer.pos') || '{}');
-  if (!r.length) { $('recent').innerHTML = ''; return; }
-  $('recent').innerHTML = '<h2>Recent</h2><ul>' + r.map((x, i) => {
-    const at = pos[x.source] || 0, pct = x.duration && at > 5 ? Math.min(100, 100 * at / x.duration) : 0;
-    const prog = at > 5 ? `Resume ${fmtTime(at)}${x.duration ? ' / ' + fmtTime(x.duration) : ''}` : (x.duration ? fmtTime(x.duration) : '');
-    const icon = /^https?:/.test(x.source) ? '▶' : '🎞';
-    return `<li data-i="${i}" class="${current && current.source === x.source ? 'playing' : ''}" title="${esc(x.source)}">
-      <div class="icon">${icon}</div>
-      <div class="info"><div class="name">${esc(x.title)}</div><div class="where">${esc(shortSource(x.source))}</div></div>
-      <div class="prog">${prog}${pct ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>
-      <button class="del" data-del="${i}" title="Remove from list" aria-label="Remove ${esc(x.title)}">×</button></li>`;
-  }).join('') + '</ul>';
-  $('recent').querySelectorAll('li').forEach(li => li.onclick = e => {
-    const x = r[li.dataset.i];
-    if (e.target.dataset.del !== undefined) { saveRecent(r.filter(y => y.source !== x.source)); return; }
-    $('src').value = x.source; open(x.source); window.scrollTo({ top: 0, behavior: 'smooth' });
-  });
+function row(x, i, kind) {
+  const at = x.pos || 0, pct = x.duration && at > 5 ? Math.min(100, 100 * at / x.duration) : 0;
+  const prog = x.locked ? 'Only on the Mac'
+    : at > 5 ? `Resume ${fmtTime(at)}${x.duration ? ' / ' + fmtTime(x.duration) : ''}` : (x.duration ? fmtTime(x.duration) : '');
+  const src = x.source || x.path || '';
+  const icon = /^https?:/.test(src) ? '▶' : '🎞';
+  const playing = current && src && current.source === src;
+  return `<li data-i="${i}" data-kind="${kind}" class="${playing ? 'playing' : ''}${x.locked ? ' locked' : ''}"${src ? ` title="${esc(src)}"` : ''} tabindex="0">
+    <div class="icon">${icon}</div>
+    <div class="info"><div class="name">${esc(x.title || x.name)}</div><div class="where">${esc(x.locked ? 'Opened on the Mac from outside ' + library.media_dirs.join(', ') : shortSource(src))}</div></div>
+    <div class="prog">${prog}${pct ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}</div>
+    ${kind === 'recent' ? `<button class="del" data-del="1" title="Remove from list" aria-label="Remove ${esc(x.title)}">×</button>` : '<span></span>'}</li>`;
 }
-renderRecent();
+function renderLists() {
+  const r = library.recent, f = library.files.filter(x => !r.some(y => y.source === x.path));
+  $('recent').innerHTML = r.length ? '<h2>Recent</h2><ul>' + r.map((x, i) => row(x, i, 'recent')).join('') + '</ul>' : '';
+  $('files').innerHTML = f.length ? `<h2>In ${esc(library.media_dirs.join(', '))}</h2><ul>` + f.map((x, i) => row(x, i, 'file')).join('') + '</ul>' : '';
+  for (const li of document.querySelectorAll('.list li')) {
+    const x = li.dataset.kind === 'recent' ? r[li.dataset.i] : f[li.dataset.i];
+    const go = e => {
+      if (x.locked) return;
+      if (e.target.dataset.del) {
+        api('/api/library/remove', { source: x.source }).then(loadLibrary).catch(err => showErr(err.message));
+        return;
+      }
+      const src = x.source || x.path;
+      $('src').value = src; open(src); window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+    li.onclick = go;
+    li.onkeydown = e => { if (e.key === 'Enter') go(e); };  // TV remote OK button
+  }
+}
+
+// ---------- start-up
+const isTV = /Tizen|Web0S|webOS|SMART-TV|SmartTV|HbbTV|BRAVIA|GoogleTV|Android TV|AFT[A-Z]|CrKey/i.test(navigator.userAgent);
+if (isTV) {
+  document.body.classList.add('tv');
+  if (!localStorage.getItem('ruplayer.size')) { $('size').value = 44; }
+}
+if (localStorage.getItem('ruplayer.size')) $('size').value = localStorage.getItem('ruplayer.size');
+document.documentElement.style.setProperty('--cue', $('size').value + 'px');
+$('size').addEventListener('change', e => localStorage.setItem('ruplayer.size', e.target.value));
+
+(async () => {
+  let info = {};
+  try { info = await api('/api/info'); } catch (e) {}
+  // One-time move of the list this browser kept before the server did.
+  const oldRecent = localStorage.getItem('ruplayer.recent');
+  if (info.is_local && oldRecent) {
+    try {
+      await api('/api/library/import', { recent: JSON.parse(oldRecent), pos: JSON.parse(localStorage.getItem('ruplayer.pos') || '{}') });
+      localStorage.removeItem('ruplayer.recent'); localStorage.removeItem('ruplayer.pos');
+    } catch (e) {}
+  }
+  await loadLibrary();
+  renderShare(info);
+})();
+
+function renderShare(info) {
+  const box = $('share');
+  if (!info.is_local) return;
+  if (!info.lan) {
+    box.innerHTML = 'Watching on a TV or phone? Quit the player and start it with <code>./start.sh --lan</code>.';
+    box.style.display = 'block';
+    return;
+  }
+  const url = info.urls[0] || '';
+  let qr = '';
+  if (window.qrcode && url) { const q = qrcode(0, 'M'); q.addData(url); q.make(); qr = `<div class="qr">${q.createSvgTag(4, 0)}</div>`; }
+  box.innerHTML = `${qr}<div><b>Watch on a TV or phone</b> on the same Wi-Fi:<br>
+    open <code>${esc(url)}</code>${info.urls[1] ? ` (or <code>${esc(info.urls[1])}</code>)` : ''}<br>
+    and enter the access code <code>${esc(info.code)}</code>.<br>
+    Other devices can play links and the video files in ${esc(info.media_dirs.join(', '))}.</div>`;
+  box.style.display = 'flex';
+}
 
 function showErr(m) { $('err').textContent = m; $('err').style.display = m ? 'block' : 'none'; }
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]); }

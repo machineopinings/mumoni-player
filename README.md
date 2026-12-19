@@ -41,9 +41,43 @@ The first `./start.sh` creates `.venv/` and installs `requirements.txt`. Later r
   choosing it is a little faster and avoids misdetections. Russian reuses subtitles made before
   auto-detect existed.
 - **Recent** lists films you've opened, with where you left off; click one to resume, × to remove it.
+  Films in your `~/Movies` folder are listed too, so you can pick one without typing.
 - Already have English subtitles? Use **Load .srt/.vtt** to show those instead.
 
 Keys: `S` subtitles on/off · `[` / `]` move subtitles 0.25 s earlier/later · `←` / `→` 5 s · `F` fullscreen · space to play/pause.
+
+## Watch on a TV or phone
+
+Start it in network mode, on the Mac:
+
+```
+./start.sh --lan
+```
+
+It prints an address (like `http://192.168.1.20:8765`) and a 6-digit access code; the page on the
+Mac shows them too, with a QR code for phones. On the TV (Samsung: the **Internet** app), open the
+address, enter the code once, and pick a film. The Mac does all the work (fetching the video and
+making subtitles) and the TV just plays. Recent films and where you stopped are shared between
+devices, so you can start on the Mac and carry on from the sofa. TV browsers get bigger text and
+subtitles, and remote play/pause/skip buttons work.
+
+Safeguards, because anyone on your Wi-Fi can reach it in this mode:
+
+- **Access code** for every device except the Mac itself. After 5 wrong codes, that device waits
+  30 s, then longer each time. Signed-in devices stay signed in. For a new code (which signs
+  everyone out), delete `cache/lan.json`, or set your own with `MUMONI_CODE=…`.
+- **Files:** other devices can only open video files in `~/Movies` (change with
+  `MUMONI_MEDIA=/path/one:/path/two`). Links that point outside it don't count. Films the Mac
+  opened from elsewhere show in their list as "Only on the Mac".
+- **Addresses:** other devices can open internet links, but can't make the Mac fetch anything on
+  your home network or the Mac itself (your router's admin page, say). Video forwarding only
+  reaches the servers of the film being played.
+- The player only answers to its own names and addresses, and refuses requests from other
+  websites, so a web page you visit can't use it behind your back. This applies in normal mode too.
+- Without `--lan` it only accepts connections from the Mac itself, as before.
+
+The first time, macOS may ask whether Python may accept incoming connections: choose **Allow**.
+The Mac has to stay awake and on the same network for the whole film.
 
 ## Notes
 
@@ -63,7 +97,7 @@ Keys: `S` subtitles on/off · `[` / `]` move subtitles 0.25 s earlier/later · `
 - `.mkv` and `.avi` files may not play in the browser. Remux to mp4 with:
   `ffmpeg -i film.mkv -c copy film.mp4`. If the audio codec isn't supported, add `-c:a aac`.
 - Set `MUMONI_CPU=1` to force CPU, or `PORT=…` to change the port.
-- The server only listens on 127.0.0.1.
+- Without `--lan`, the server only listens on 127.0.0.1.
 
 ## License
 

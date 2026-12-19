@@ -3,14 +3,19 @@
 English subtitles on films in any of Whisper's ~100 languages, detected line by
 line or chosen in the page.
 
-Subtitles are generated on the fly with Whisper (Russian speech -> English text),
-chunk by chunk, starting from wherever you are watching. Runs only on 127.0.0.1.
+Subtitles are generated on the fly with Whisper, chunk by chunk, starting from
+wherever you are watching. Runs only on 127.0.0.1 unless started with --lan, which
+opens it to devices on the home network behind an access code.
 """
 import hashlib
+import http.cookies
+import ipaddress
 import json
 import mimetypes
 import os
 import re
+import secrets
+import socket
 import subprocess
 import sys
 import threading
@@ -26,7 +31,14 @@ STATIC = os.path.join(ROOT, "static")
 CACHE = os.path.join(ROOT, "cache")
 os.makedirs(CACHE, exist_ok=True)
 
-HOST, PORT = "127.0.0.1", int(os.environ.get("PORT", "8765"))
+PORT = int(os.environ.get("PORT", "8765"))
+# --lan: let other devices on the home network (a TV, a phone) use the player.
+LAN = "--lan" in sys.argv[1:] or os.environ.get("MUMONI_LAN") == "1"
+HOST = "0.0.0.0" if LAN else "127.0.0.1"
+# Other devices may only open video files inside these folders.
+MEDIA_DIRS = [os.path.realpath(os.path.expanduser(d))
+              for d in (os.environ.get("MUMONI_MEDIA") or "~/Movies").split(":") if d.strip()]
+VIDEO_EXT = (".mp4", ".m4v", ".mkv", ".webm", ".mov", ".avi", ".ts")
 CHUNK = 60          # seconds of audio per transcription chunk
 PRE, POST = 5, 10   # extra audio around each chunk so sentences crossing an edge aren't cut
 SR = 16000
@@ -72,12 +84,18 @@ def header_args(headers):
     return ["-headers", "".join(f"{k}: {v}\r\n" for k, v in headers.items())]
 
 
-def resolve(source):
-    """Turn a user-provided path / URL / web page into something playable."""
+def resolve(source, remote=False):
+    """Turn a user-provided path / URL / web page into something playable.
+    remote: the request came from another device, so only media folders and
+    public internet addresses are allowed."""
     source = source.strip().strip('"').strip("'")
     if source.startswith("file://"):
         source = urllib.parse.unquote(source[7:])
     expanded = os.path.expanduser(source)
+    if remote and not re.match(r"^https?://", source):
+        # Checked before looking at the disk, so other devices can't probe which files exist.
+        if not allowed_file(expanded):
+            raise ValueError("Other devices can only open video files in " + ", ".join(pretty_dirs()))
     if os.path.isfile(expanded):
         path = os.path.abspath(expanded)
         return dict(path=path, title=os.path.basename(path), headers={}, kind="file",
@@ -85,6 +103,8 @@ def resolve(source):
 
     if not re.match(r"^https?://", source):
         raise ValueError("Not a file on this computer or an http(s) URL")
+    if remote and private_host(urllib.parse.urlparse(source).hostname or ""):
+        raise ValueError("Other devices can't open addresses on your home network or this Mac")
 
     low = urllib.parse.urlparse(source).path.lower()
     if low.endswith(MEDIA_EXT):
@@ -460,6 +480,174 @@ def to_vtt(segs):
     return "WEBVTT\n\n" + "\n".join(f"{ts(s, '.')} --> {ts(e, '.')}\n{t}\n" for s, e, t in segs)
 
 
+# ---------------------------------------------------------------- network mode safeguards
+
+LAN_FILE = os.path.join(CACHE, "lan.json")   # access code + signed-in devices (git-ignored)
+_lan_lock = threading.Lock()
+_failures = {}  # device address -> (wrong codes in a row, blocked until)
+
+
+def lan_state():
+    """The access code and signed-in devices, kept across restarts so the TV
+    stays signed in. Delete cache/lan.json (or set MUMONI_CODE) for a new code."""
+    with _lan_lock:
+        try:
+            with open(LAN_FILE) as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            d = {}
+        changed = False
+        want = os.environ.get("MUMONI_CODE")
+        if want and d.get("code") != want:
+            d, changed = {"code": want, "sessions": []}, True
+        if not d.get("code"):
+            d, changed = {"code": f"{secrets.randbelow(10 ** 6):06d}", "sessions": []}, True
+        if changed:
+            _write_private(LAN_FILE, d)
+        return d
+
+
+def _write_private(path, data):
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f)
+    os.replace(tmp, path)
+
+
+def add_session():
+    token = secrets.token_urlsafe(32)
+    d = lan_state()
+    with _lan_lock:
+        d["sessions"] = (d.get("sessions") or [])[-49:] + [token]
+        _write_private(LAN_FILE, d)
+    return token
+
+
+def private_host(host):
+    """True if a host name points at this Mac or the local network. Other devices
+    must not be able to make the Mac fetch those (the router's admin page, say)."""
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except (socket.gaierror, UnicodeError):
+        return True  # can't tell: refuse
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0].split("%")[0])
+        if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
+                or ip.is_multicast or ip.is_unspecified):
+            return True
+    return False
+
+
+def allowed_file(path):
+    real = os.path.realpath(path)  # follows links, so a link can't point outside
+    return real.lower().endswith(VIDEO_EXT) and any(
+        real.startswith(d + os.sep) for d in MEDIA_DIRS)
+
+
+def pretty_dirs():
+    home = os.path.expanduser("~")
+    return [("~" + d[len(home):]) if d.startswith(home) else d for d in MEDIA_DIRS]
+
+
+def lan_address():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("10.255.255.255", 1))  # picks the network interface; sends nothing
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return None
+
+
+def mdns_name():
+    try:
+        name = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True,
+                              text=True, timeout=5).stdout.strip()
+        return name + ".local" if name else None
+    except Exception:
+        return None
+
+
+MDNS = mdns_name()
+
+
+class _NoPrivateRedirect(urllib.request.HTTPRedirectHandler):
+    """Stream forwarding for other devices must not be redirected into the home network."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if getattr(req, "block_private", False) and private_host(urllib.parse.urlparse(newurl).hostname or ""):
+            raise urllib.error.HTTPError(newurl, 403, "redirect to a private address refused", headers, fp)
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None:
+            new.block_private = getattr(req, "block_private", False)
+        return new
+
+
+_opener = urllib.request.build_opener(_NoPrivateRedirect)
+
+
+def list_media_files(limit=300):
+    """Video files in the media folders, newest first, for picking on a TV."""
+    out = []
+    for root_dir in MEDIA_DIRS:
+        for dirpath, dirnames, filenames in os.walk(root_dir):
+            dirnames[:] = [x for x in dirnames if not x.startswith(".")]
+            if dirpath[len(root_dir):].count(os.sep) >= 3:
+                dirnames[:] = []
+            for fn in filenames:
+                p = os.path.join(dirpath, fn)
+                if fn.startswith(".") or not allowed_file(p):
+                    continue
+                try:
+                    out.append(dict(path=p, name=fn, mtime=os.path.getmtime(p)))
+                except OSError:
+                    pass
+    out.sort(key=lambda x: -x["mtime"])
+    return out[:limit]
+
+
+# ---------------------------------------------------------------- shared library
+# Recent films and where you stopped, kept by the server so every device sees the
+# same list: start on the Mac, carry on from the TV.
+
+LIBRARY = os.path.join(CACHE, "library.json")
+_lib_lock = threading.Lock()
+
+
+def lib_load():
+    try:
+        with open(LIBRARY) as f:
+            d = json.load(f)
+        return {"recent": list(d.get("recent") or []), "pos": dict(d.get("pos") or {})}
+    except (OSError, ValueError):
+        return {"recent": [], "pos": {}}
+
+
+def lib_update(fn):
+    with _lib_lock:
+        d = lib_load()
+        fn(d)
+        d["recent"] = d["recent"][:30]
+        tmp = LIBRARY + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(d, f)
+        os.replace(tmp, LIBRARY)
+        return d
+
+
+def lib_touch(source, title, duration):
+    def f(d):
+        old = next((x for x in d["recent"] if x["source"] == source), {})
+        d["recent"] = [{**old, "source": source, "title": title, "duration": duration or old.get("duration")}] + \
+                      [x for x in d["recent"] if x["source"] != source]
+    lib_update(f)
+
+
+def is_local_file_source(source):
+    return not re.match(r"^https?://", source)
+
+
 # ---------------------------------------------------------------- http
 
 class Handler(BaseHTTPRequestHandler):
@@ -486,15 +674,117 @@ class Handler(BaseHTTPRequestHandler):
 
     def body_json(self):
         n = int(self.headers.get("Content-Length") or 0)
+        if n > 256 * 1024:
+            raise ValueError("request too large")
         return json.loads(self.rfile.read(n) or b"{}")
+
+    # -- who is asking
+    def is_local(self):
+        return self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+    def host_ok(self):
+        """Only answer to this machine's own names and IP addresses. Stops a web page
+        from reaching the player through a look-alike domain (DNS rebinding)."""
+        m = re.match(r"^\[?([^\]]+?)\]?(?::\d+)?$", (self.headers.get("Host") or "").strip())
+        host = m.group(1).lower() if m else ""
+        if host == "localhost" or (MDNS and host == MDNS.lower()):
+            return True
+        try:
+            ipaddress.ip_address(host)
+            return True
+        except ValueError:
+            return False
+
+    def signed_in(self):
+        if self.is_local():
+            return True
+        c = http.cookies.SimpleCookie()
+        try:
+            c.load(self.headers.get("Cookie") or "")
+        except http.cookies.CookieError:
+            return False
+        tok = c.get("mumoni")
+        return bool(tok) and any(secrets.compare_digest(tok.value, s) for s in lan_state().get("sessions", []))
+
+    def refused(self, path):
+        """Safeguards in front of every request. Returns True if it was answered."""
+        if not self.host_ok():
+            self.send(403, {"error": "unexpected Host"})
+            return True
+        if self.command == "POST":  # no requests from other websites
+            origin = self.headers.get("Origin")
+            if origin and urllib.parse.urlparse(origin).netloc.lower() != (self.headers.get("Host") or "").lower():
+                self.send(403, {"error": "cross-site request refused"})
+                return True
+        if not self.is_local() and not LAN:
+            self.send(403, {"error": "network mode is off"})
+            return True
+        if self.signed_in():
+            return False
+        if path in ("/login", "/static/login.html") or (self.command == "POST" and path == "/api/login"):
+            return False
+        if path in ("/", "/index.html"):
+            self.send(302, "", "text/plain", {"Location": "/login"})
+        else:
+            self.send(401, {"error": "access code needed"})
+        return True
+
+    def login(self):
+        ip, now = self.client_address[0], time.time()
+        wrong, until = _failures.get(ip, (0, 0))
+        if now < until:
+            return self.send(429, {"error": f"Too many wrong codes. Try again in {int(until - now) + 1} seconds."})
+        code = str(self.body_json().get("code", "")).strip()
+        if secrets.compare_digest(code.encode(), lan_state()["code"].encode()):
+            _failures.pop(ip, None)
+            return self.send(200, {"ok": True}, extra={"Set-Cookie":
+                f"mumoni={add_session()}; Path=/; HttpOnly; SameSite=Strict; Max-Age={180 * 86400}"})
+        wrong += 1
+        # After 5 wrong codes, wait 30 s, then 1 min, 2 min... (at most an hour).
+        _failures[ip] = (wrong, now + min(3600, 30 * 2 ** (wrong - 5)) if wrong >= 5 else 0)
+        self.send(403, {"error": "Wrong code"})
+
+    def library(self):
+        d, remote = lib_load(), not self.is_local()
+        recent = []
+        for x in d["recent"]:
+            item = {**x, "pos": d["pos"].get(x["source"], 0)}
+            if remote and is_local_file_source(x["source"]) and not allowed_file(x["source"]):
+                # Opened on the Mac from outside the media folders: show it, but not where it is.
+                item.update(source="", locked=True)
+            recent.append(item)
+        files = [dict(path=f["path"], name=f["name"], pos=d["pos"].get(f["path"], 0))
+                 for f in list_media_files()]
+        return self.send(200, {"recent": recent, "files": files, "media_dirs": pretty_dirs()})
+
+    def info(self):
+        local = self.is_local()
+        port = PORT
+        urls = []
+        if LAN:
+            ip = lan_address()
+            if ip:
+                urls.append(f"http://{ip}:{port}")
+            if MDNS:
+                urls.append(f"http://{MDNS}:{port}")
+        return self.send(200, dict(lan=LAN, is_local=local, urls=urls, media_dirs=pretty_dirs(),
+                                   code=lan_state()["code"] if (local and LAN) else None))
 
     # -- routes
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(u.query)
         try:
+            if self.refused(u.path):
+                return
             if u.path in ("/", "/index.html"):
                 return self.static("index.html")
+            if u.path == "/login":
+                return self.static("login.html")
+            if u.path == "/api/library":
+                return self.library()
+            if u.path == "/api/info":
+                return self.info()
             if u.path.startswith("/static/"):
                 return self.static(u.path[len("/static/"):])
             m = re.match(r"^/api/job/(\w+)(?:/subs\.(srt|vtt))?$", u.path)
@@ -509,8 +799,11 @@ class Handler(BaseHTTPRequestHandler):
                         "Content-Disposition": f'attachment; filename="subtitles_en.{m.group(2)}"'})
                 return self.send(200, job.status())
             m = re.match(r"^/media/(\w+)$", u.path)
-            if m and m.group(1) in SOURCES:
-                return self.serve_file(SOURCES[m.group(1)]["path"])
+            if m and m.group(1) in SOURCES and "path" in SOURCES[m.group(1)]:
+                path = SOURCES[m.group(1)]["path"]
+                if not self.is_local() and not allowed_file(path):
+                    return self.send(403, {"error": "Other devices can only play files in " + ", ".join(pretty_dirs())})
+                return self.serve_file(path)
             m = re.match(r"^/proxy/(\w+)$", u.path)
             if m and m.group(1) in SOURCES:
                 return self.proxy(SOURCES[m.group(1)], m.group(1), q.get("u", [None])[0])
@@ -523,34 +816,78 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         u = urllib.parse.urlparse(self.path)
         try:
-            if u.path == "/api/open":
-                d = self.body_json()
-                try:
-                    src = resolve(d.get("source", ""))
-                except Exception as e:
-                    return self.send(400, {"error": str(e)})
-                key = src.get("path") or d["source"].strip()
-                sid = hashlib.sha1(key.encode()).hexdigest()[:12]
-                SOURCES[sid] = src
-                play = f"/media/{sid}" if "path" in src else f"/proxy/{sid}"
-                resp = dict(sid=sid, title=src["title"], kind=src["kind"], play_url=play,
-                            duration=src.get("duration"))
-                language = (d.get("language") or "auto").lower()
-                if language != "auto" and language not in LANGUAGES:
-                    return self.send(400, {"error": f"Unknown language code: {language}"})
-                if d.get("generate", True):
-                    job = get_job(src, key, d.get("model") or "medium", language)
-                    job.position = float(d.get("t") or 0)
-                    resp["job"] = job.id
-                return self.send(200, resp)
-            m = re.match(r"^/api/job/(\w+)/position$", u.path)
-            if m and m.group(1) in JOBS:
-                job = JOBS[m.group(1)]
-                job.position = float(self.body_json().get("t", 0))
-                return self.send(200, {"ok": True})
-            self.send(404, {"error": "not found"})
+            if self.refused(u.path):
+                return
+            try:
+                return self.post(u)
+            except ValueError as e:
+                return self.send(400, {"error": str(e)})
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def post(self, u):
+        if u.path == "/api/login":
+            return self.login()
+        if u.path == "/api/position":
+            d = self.body_json()
+            source, t = str(d.get("source") or ""), float(d.get("t") or 0)
+            if source:
+                lib_update(lambda lib: lib["pos"].__setitem__(source, int(t)))
+            return self.send(200, {"ok": True})
+        if u.path == "/api/library/remove":
+            source = str(self.body_json().get("source") or "")
+            lib_update(lambda lib: (lib.__setitem__("recent", [x for x in lib["recent"] if x["source"] != source]),
+                                    lib["pos"].pop(source, None)))
+            return self.send(200, {"ok": True})
+        if u.path == "/api/library/import":  # one-time move of this Mac's browser-saved list
+            if not self.is_local():
+                return self.send(403, {"error": "only from this Mac"})
+            d = self.body_json()
+            def merge(lib):
+                have = {x["source"] for x in lib["recent"]}
+                lib["recent"] += [dict(source=x["source"], title=x.get("title") or x["source"],
+                                       duration=x.get("duration"))
+                                  for x in (d.get("recent") or []) if x.get("source") and x["source"] not in have]
+                for k, v in (d.get("pos") or {}).items():
+                    lib["pos"].setdefault(k, int(v or 0))
+            lib_update(merge)
+            return self.send(200, {"ok": True})
+        if u.path == "/api/open":
+            d = self.body_json()
+            remote = not self.is_local()
+            try:
+                src = resolve(d.get("source", ""), remote=remote)
+            except Exception as e:
+                return self.send(400, {"error": str(e)})
+            key = src.get("path") or d["source"].strip()
+            sid = hashlib.sha1(key.encode()).hexdigest()[:12]
+            # Hosts stream forwarding may fetch for this film, and whether this
+            # Mac's own user opened it (only then may it point into the home network).
+            old = SOURCES.get(sid, {})
+            src["hosts"] = set(old.get("hosts", ())) | (
+                {urllib.parse.urlparse(src["url"]).netloc.lower()} if "url" in src else set())
+            src["opened_locally"] = old.get("opened_locally", False) or not remote
+            SOURCES[sid] = src
+            play = f"/media/{sid}" if "path" in src else f"/proxy/{sid}"
+            source = d["source"].strip()
+            lib_touch(source, src["title"], src.get("duration"))
+            resume = lib_load()["pos"].get(source, 0)
+            resp = dict(sid=sid, title=src["title"], kind=src["kind"], play_url=play,
+                        duration=src.get("duration"), resume=resume)
+            language = (d.get("language") or "auto").lower()
+            if language != "auto" and language not in LANGUAGES:
+                return self.send(400, {"error": f"Unknown language code: {language}"})
+            if d.get("generate", True):
+                job = get_job(src, key, d.get("model") or "medium", language)
+                job.position = float(d["t"]) if d.get("t") is not None else float(resume)
+                resp["job"] = job.id
+            return self.send(200, resp)
+        m = re.match(r"^/api/job/(\w+)/position$", u.path)
+        if m and m.group(1) in JOBS:
+            job = JOBS[m.group(1)]
+            job.position = float(self.body_json().get("t", 0))
+            return self.send(200, {"ok": True})
+        self.send(404, {"error": "not found"})
 
     # -- helpers
     def static(self, rel):
@@ -597,12 +934,20 @@ class Handler(BaseHTTPRequestHandler):
     def proxy(self, src, sid, target):
         """Fetch remote media with the headers the site needs, rewriting HLS playlists."""
         target = target or src["url"]
+        tp = urllib.parse.urlparse(target)
+        # Only the film's own servers (host and port, plus those its playlists point to).
+        if tp.scheme not in ("http", "https") or tp.netloc.lower() not in src.get("hosts", ()):
+            return self.send(403, {"error": "not part of this film"})
+        block_private = not src.get("opened_locally")
+        if block_private and private_host(tp.hostname):
+            return self.send(403, {"error": "private address refused"})
         hdrs = dict(src["headers"])
         if self.headers.get("Range"):
             hdrs["Range"] = self.headers["Range"]
         req = urllib.request.Request(target, headers=hdrs, method=self.command)
+        req.block_private = block_private
         try:
-            r = urllib.request.urlopen(req, timeout=30)
+            r = _opener.open(req, timeout=30)
         except urllib.error.HTTPError as e:
             r = e
         ctype = r.headers.get("Content-Type", "")
@@ -610,7 +955,11 @@ class Handler(BaseHTTPRequestHandler):
         if is_playlist and self.command == "GET":
             text = r.read().decode("utf-8", errors="replace")
             base = r.geturl() if hasattr(r, "geturl") else target
-            wrap = lambda ref: f"/proxy/{sid}?u=" + urllib.parse.quote(urllib.parse.urljoin(base, ref), safe="")
+
+            def wrap(ref):
+                full = urllib.parse.urljoin(base, ref)
+                src["hosts"].add(urllib.parse.urlparse(full).netloc.lower())  # the playlist vouches for it
+                return f"/proxy/{sid}?u=" + urllib.parse.quote(full, safe="")
             lines = []
             for line in text.splitlines():
                 if line and not line.startswith("#"):
@@ -636,7 +985,16 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     srv.daemon_threads = True
-    print(f"MuMoNi Player running at http://{HOST}:{PORT}", flush=True)
+    print(f"MuMoNi Player running at http://127.0.0.1:{PORT}", flush=True)
+    if LAN:
+        ip = lan_address()
+        print("\nNetwork mode is ON: other devices on your Wi-Fi can use the player.", flush=True)
+        if ip:
+            print(f"  On the TV or phone, open:  http://{ip}:{PORT}", flush=True)
+        if MDNS:
+            print(f"  (or http://{MDNS}:{PORT} on devices that support .local names)", flush=True)
+        print(f"  Access code:               {lan_state()['code']}", flush=True)
+        print(f"  Files they can open:       {', '.join(pretty_dirs())}\n", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

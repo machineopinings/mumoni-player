@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MuMoNi Player — sign in</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#111214; --panel:#1b1d21; --line:#2c2f35; --text:#e8e6e3; --muted:#9a9ca1; --accent:#e0b04a; }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; background:var(--bg); color:var(--text); font:18px/1.45 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
+  form { width:min(460px, 90vw); text-align:center; }
+  h1 { font-size:26px; margin:0 0 6px; }
+  p { color:var(--muted); margin:0 0 26px; }
+  input { width:100%; font-size:44px; letter-spacing:.35em; text-align:center; padding:16px 10px; background:var(--panel); color:var(--text); border:2px solid var(--line); border-radius:12px; font-variant-numeric:tabular-nums; }
+  input:focus { outline:none; border-color:var(--accent); }
+  button { margin-top:18px; width:100%; font-size:22px; font-weight:600; padding:16px; border-radius:12px; border:none; background:var(--accent); color:#1a1408; cursor:pointer; }
+  button:disabled { opacity:.5; }
+  #err { color:#ff8a7a; min-height:28px; margin-top:16px; }
+</style>
+</head>
+<body>
+<form id="f">
+  <h1>MuMoNi Player</h1>
+  <p>Enter the access code shown on the Mac.</p>
+  <input id="code" type="tel" inputmode="numeric" autocomplete="one-time-code" maxlength="12" autofocus aria-label="Access code">
+  <button id="go">Sign in</button>
+  <div id="err" role="alert"></div>
+</form>
+<script>
+const $ = id => document.getElementById(id);
+$('f').onsubmit = async e => {
+  e.preventDefault();
+  $('go').disabled = true; $('err').textContent = '';
+  try {
+    const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: $('code').value.trim() }) });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) { location.href = '/'; return; }
+    $('err').textContent = d.error || 'Could not sign in';
+    $('code').select();
+  } catch (err) { $('err').textContent = 'Could not reach the player'; }
+  $('go').disabled = false;
+};
+</script>
+</body>
+</html>
