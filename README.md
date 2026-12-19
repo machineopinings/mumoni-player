@@ -8,7 +8,7 @@ Needs a Mac (Apple Silicon recommended), [Homebrew](https://brew.sh) Python 3.10
 
 ```
 brew install python@3.12 ffmpeg
-git clone <this repo> && cd mumoni-player
+git clone https://github.com/machineopinings/mumoni-player.git && cd mumoni-player
 ./start.sh
 ```
 
