@@ -47,7 +47,19 @@ Keys: `S` subtitles on/off · `[` / `]` move subtitles 0.25 s earlier/later · `
 
 ## Notes
 
-- The first run of each model downloads it (about 1.5 GB for medium, 3 GB for large-v3).
+- **Speech models** aren't in this repo. faster-whisper downloads each one from Hugging Face the
+  first time it's used: about 0.5 GB for `small` (fastest), 1.5 GB for `medium` (the default) and
+  3 GB for `large-v3` (best). They're kept in `~/.cache/huggingface/hub`, outside this folder, so
+  they're shared by every copy of the player on your Mac and survive deleting it. To see them or
+  free space, use Hugging Face's tool, which removes the actual files too (deleting a model's
+  folder by hand leaves them behind in the shared `blobs` folder):
+
+  ```
+  .venv/bin/hf cache ls
+  .venv/bin/hf cache rm model/Systran/faster-whisper-large-v3
+  ```
+
+  A removed model downloads again the next time you pick it.
 - `.mkv` and `.avi` files may not play in the browser. Remux to mp4 with:
   `ffmpeg -i film.mkv -c copy film.mp4`. If the audio codec isn't supported, add `-c:a aac`.
 - Set `MUMONI_CPU=1` to force CPU, or `PORT=…` to change the port.
