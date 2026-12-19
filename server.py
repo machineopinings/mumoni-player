@@ -28,7 +28,8 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(ROOT, "static")
-CACHE = os.path.join(ROOT, "cache")
+# Subtitles, the shared library and the access code (MUMONI_CACHE: elsewhere, e.g. for tests).
+CACHE = os.path.realpath(os.environ.get("MUMONI_CACHE") or os.path.join(ROOT, "cache"))
 os.makedirs(CACHE, exist_ok=True)
 
 PORT = int(os.environ.get("PORT", "8765"))
@@ -452,11 +453,15 @@ class Job:
                         segments=list(self.segments))
 
 
-def get_job(src, source_key, model, language):
-    # Russian keeps the key it had before languages were selectable, so subtitles
-    # made back then are still found.
+def job_id(source_key, model, language):
+    """Name of a film's subtitle cache. Russian keeps the key it had before languages
+    were selectable, so subtitles made back then are still found."""
     lang_key = "" if language == "ru" else f"|{language}"
-    jid = hashlib.sha1(f"{source_key}|{model}|v{SUBS_VERSION}{lang_key}".encode()).hexdigest()[:16]
+    return hashlib.sha1(f"{source_key}|{model}|v{SUBS_VERSION}{lang_key}".encode()).hexdigest()[:16]
+
+
+def get_job(src, source_key, model, language):
+    jid = job_id(source_key, model, language)
     with _jobs_lock:
         job = JOBS.get(jid)
         if job is None or job.state == "error":

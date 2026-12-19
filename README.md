@@ -2,6 +2,8 @@
 
 *Multilingual Movie Night*: watch films in any language, with English subtitles made on the fly.
 
+[![tests](https://github.com/machineopinings/mumoni-player/actions/workflows/tests.yml/badge.svg)](https://github.com/machineopinings/mumoni-player/actions/workflows/tests.yml)
+
 ![MuMoNi Player showing an English subtitle over a film, with the detected languages listed below the video](docs/screenshot.jpg)
 
 ## Setup
@@ -101,6 +103,20 @@ The Mac has to stay awake and on the same network for the whole film.
   `ffmpeg -i film.mkv -c copy film.mp4`. If the audio codec isn't supported, add `-c:a aac`.
 - Set `MUMONI_CPU=1` to force CPU, or `PORT=…` to change the port.
 - Without `--lan`, the server only listens on 127.0.0.1.
+
+## Tests
+
+```
+.venv/bin/pip install -r requirements-dev.txt
+npm install --prefix tests          # optional: the older-TV-browser page check (needs Node.js)
+.venv/bin/ruff check .
+.venv/bin/pytest
+```
+
+They cover stream picking, cutting speech into subtitle lines, the filter for invented lines,
+the subtitle cache names, and every network-mode safeguard (a real player is started, and
+this computer's network address stands in for a TV). They take a few seconds, use throwaway
+folders instead of `cache/`, and don't load a speech model. GitHub runs them on every push.
 
 ## License
 

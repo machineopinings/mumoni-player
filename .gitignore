@@ -7,3 +7,7 @@ __pycache__/
 cache/
 
 .DS_Store
+
+# Test tools (npm install --prefix tests acorn@8)
+tests/node_modules/
+.pytest_cache/
