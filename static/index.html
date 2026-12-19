@@ -226,10 +226,34 @@ async function pollJob() {
   } catch (e) {}
 }
 
+// Overlapping lines are almost always one line followed by the next with loose
+// timing (Whisper doesn't split people talking at once into separate lines). Show
+// one at a time: end the first line when the next starts, but leave it up long
+// enough to read, starting the next one a little later if needed (at most
+// MAX_DELAY s; beyond that both stay up, stacked). Display only: saved and
+// downloaded subtitles keep their own times.
+const READ_CPS = 17, MIN_SHOWN = 1.0, MAX_DELAY = 0.5;
+function readTime(text) { return Math.max(MIN_SHOWN, text.length / READ_CPS); }
+function displayTimes(segs) {
+  const out = segs.map(x => x.slice()).sort((x, y) => x[0] - y[0]);
+  for (let i = 0; i + 1 < out.length; i++) {
+    const a = out[i], b = out[i + 1];
+    if (a[1] <= b[0]) continue;
+    const cut = Math.min(a[1], Math.max(b[0], a[0] + readTime(a[2])));
+    if (cut - b[0] > MAX_DELAY) continue;
+    a[1] = cut;
+    if (cut > b[0]) {  // the next line starts later: keep its full length (at least a second)
+      b[1] = Math.max(b[1], cut + Math.max(MIN_SHOWN, b[1] - b[0]));
+      b[0] = cut;
+    }
+  }
+  return out;
+}
+
 function setCues(segs) {
   cues = segs;
   [...(track.cues || [])].forEach(c => track.removeCue(c));
-  for (const [s, e, text] of segs) {
+  for (const [s, e, text] of displayTimes(segs)) {
     const c = new VTTCue(Math.max(0, s + offset), Math.max(0.1, e + offset), text);
     c.line = -2;
     track.addCue(c);
