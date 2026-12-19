@@ -21,7 +21,7 @@
   button.primary { background:var(--accent); color:#1a1408; border-color:var(--accent); font-weight:600; }
   button:disabled { opacity:.5; cursor:default; }
   .hint { color:var(--muted); font-size:12px; margin:6px 2px 16px; }
-  #stage { background:#000; border-radius:10px; overflow:hidden; aspect-ratio:16/9; display:flex; align-items:center; justify-content:center; }
+  #stage { background:#000; border-radius:10px; overflow:hidden; aspect-ratio:16/9; height:56.25vw; max-height:calc(1180px * .5625); display:flex; align-items:center; justify-content:center; }
   video { width:100%; height:100%; background:#000; }
   video::cue { background:rgba(0,0,0,.72); color:#fff; font-size:var(--cue, 26px); line-height:1.3; }
   #cover { position:relative; height:8px; background:var(--panel); border-radius:4px; margin:8px 0 4px; overflow:hidden; cursor:pointer; }
@@ -35,6 +35,8 @@
   .controls button, .controls label.btn { padding:6px 10px; }
   #offset { min-width:56px; text-align:center; font-variant-numeric:tabular-nums; }
   #err { color:#ff8a7a; margin:8px 2px; display:none; }
+  @supports (aspect-ratio: 16/9) { #stage { height:auto; max-height:none; } }
+  body.tv #stage { max-height:calc(100vh - 220px); }
   .list { margin-top:22px; }
   #share { margin-top:22px; padding:14px 16px; background:var(--panel); border:1px solid var(--line); border-radius:10px; color:var(--muted); font-size:13px; display:none; gap:18px; align-items:center; }
   #share b { color:var(--text); }
@@ -112,6 +114,13 @@ let offset = 0, subsOn = true, coverage = { chunk: 60, done: [], working: null }
 let track = video.addTextTrack('subtitles', 'English', 'en');
 track.mode = 'showing';
 
+// Fullscreen, including the older prefixed form TV browsers use.
+function toggleFullscreen() {
+  const d = document, on = d.fullscreenElement || d.webkitFullscreenElement;
+  if (on) (d.exitFullscreen || d.webkitExitFullscreen).call(d);
+  else (video.requestFullscreen || video.webkitRequestFullscreen || video.webkitEnterFullscreen).call(video);
+}
+
 // ---------- talking to the server
 async function api(path, body) {
   const r = await fetch(path, body === undefined ? {} : { method: 'POST',
@@ -133,9 +142,9 @@ async function open(source, resumeAt) {
   $('open').disabled = true; $('open').textContent = 'Opening…';
   try {
     // Where to start: the given time, else wherever anyone last stopped (any device).
-    const d = await api('/api/open', { source, model: $('model').value, language: $('lang').value, t: resumeAt ?? null });
-    const t = resumeAt ?? d.resume ?? 0;
-    current = { source, ...d };
+    const d = await api('/api/open', { source, model: $('model').value, language: $('lang').value, t: resumeAt === undefined ? null : resumeAt });
+    const t = resumeAt !== undefined ? resumeAt : (d.resume || 0);
+    current = Object.assign({ source: source }, d);
     loadLibrary();
     $('title').innerHTML = `<b>${esc(d.title)}</b>`;
     manual = false; setCues([]);
@@ -174,7 +183,7 @@ async function pollJob() {
     if (!manual && d.segments.length !== cues.length) setCues(d.segments);
     const pct = d.total ? Math.round(100 * d.done.length / d.total) : null;
     const st = { 'loading model': 'Loading speech model (first run downloads it)…', starting: 'Starting…',
-      working: `Making subtitles… ${pct ?? ''}${pct != null ? '%' : ''}`, done: 'Subtitles complete', error: 'Subtitle error: ' + d.error }[d.state];
+      working: `Making subtitles… ${pct != null ? pct + '%' : ''}`, done: 'Subtitles complete', error: 'Subtitle error: ' + d.error }[d.state];
     $('state').textContent = manual ? 'Using your subtitle file' : [heardText(d), st].filter(Boolean).join(' · ');
     if (d.state === 'done' || d.state === 'error') clearInterval(poll);
   } catch (e) {}
@@ -213,7 +222,7 @@ video.addEventListener('timeupdate', () => {
 });
 
 function drawCoverage() {
-  const cv = $('covcanvas'), dur = video.duration || current?.duration;
+  const cv = $('covcanvas'), dur = video.duration || (current && current.duration);
   cv.width = cv.clientWidth * devicePixelRatio;
   const ctx = cv.getContext('2d'), W = cv.width, H = cv.height;
   ctx.clearRect(0, 0, W, H);
@@ -261,7 +270,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 's' || e.key === 'S') toggleSubs();
   else if (e.key === '[') setOffset(offset - 0.25);
   else if (e.key === ']') setOffset(offset + 0.25);
-  else if (e.key === 'f' || e.key === 'F') document.fullscreenElement ? document.exitFullscreen() : video.requestFullscreen();
+  else if (e.key === 'f' || e.key === 'F') toggleFullscreen();
   else if (e.key === ' ' && e.target === document.body) { e.preventDefault(); video.paused ? video.play() : video.pause(); }
   else if (e.key === 'ArrowRight' && e.target !== video) video.currentTime += 5;
   else if (e.key === 'ArrowLeft' && e.target !== video) video.currentTime -= 5;
@@ -300,7 +309,8 @@ $('model').onchange = e => localStorage.setItem('ruplayer.model', e.target.value
 
 function fmtTime(t) {
   t = Math.floor(t || 0); const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, sec = t % 60;
-  return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(sec).padStart(2, '0');
+  const two = n => (n < 10 ? '0' : '') + n;  // (padStart is missing in older TV browsers)
+  return (h ? h + ':' + two(m) : m) + ':' + two(sec);
 }
 function shortSource(src) {
   if (/^https?:\/\//.test(src)) {
@@ -335,7 +345,7 @@ function renderLists() {
         return;
       }
       const src = x.source || x.path;
-      $('src').value = src; open(src); window.scrollTo({ top: 0, behavior: 'smooth' });
+      $('src').value = src; open(src); window.scrollTo(0, 0);
     };
     li.onclick = go;
     li.onkeydown = e => { if (e.key === 'Enter') go(e); };  // TV remote OK button

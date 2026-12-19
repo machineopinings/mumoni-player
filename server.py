@@ -498,6 +498,8 @@ def lan_state():
             d = {}
         changed = False
         want = os.environ.get("MUMONI_CODE")
+        if want and not re.match(r"^\d{6}$", want):
+            sys.exit("MUMONI_CODE must be 6 digits (the sign-in keypad expects six).")
         if want and d.get("code") != want:
             d, changed = {"code": want, "sessions": []}, True
         if not d.get("code"):
@@ -720,11 +722,19 @@ class Handler(BaseHTTPRequestHandler):
             self.send(403, {"error": "network mode is off"})
             return True
         if self.signed_in():
+            if re.match(r"^/login\d+$", path):  # see below; already signed in
+                self.send(302, "", "text/plain", {"Location": "/"})
+                return True
             return False
         if path in ("/login", "/static/login.html") or (self.command == "POST" and path == "/api/login"):
             return False
-        if path in ("/", "/index.html"):
-            self.send(302, "", "text/plain", {"Location": "/login"})
+        if re.match(r"^/login\d+$", path):
+            # A TV remote's number buttons typed the code into the address bar
+            # (".../login123456"). Back to the sign-in page, with a hint. The code is
+            # never accepted from the address, so it doesn't end up in history.
+            self.send(302, "", "text/plain", {"Location": "/login?typed=1"})
+        elif self.command in ("GET", "HEAD") and not path.startswith(("/api/", "/media/", "/proxy/")):
+            self.send(302, "", "text/plain", {"Location": "/login"})  # any page: sign in first
         else:
             self.send(401, {"error": "access code needed"})
         return True
@@ -807,6 +817,8 @@ class Handler(BaseHTTPRequestHandler):
             m = re.match(r"^/proxy/(\w+)$", u.path)
             if m and m.group(1) in SOURCES:
                 return self.proxy(SOURCES[m.group(1)], m.group(1), q.get("u", [None])[0])
+            if not u.path.startswith(("/api/", "/media/", "/proxy/", "/static/")):
+                return self.send(302, "", "text/plain", {"Location": "/"})  # unknown page: the player
             self.send(404, {"error": "not found"})
         except (BrokenPipeError, ConnectionResetError):
             pass

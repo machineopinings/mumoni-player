@@ -8,39 +8,93 @@
   :root { --bg:#111214; --panel:#1b1d21; --line:#2c2f35; --text:#e8e6e3; --muted:#9a9ca1; --accent:#e0b04a; }
   * { box-sizing:border-box; }
   body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; background:var(--bg); color:var(--text); font:18px/1.45 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
-  form { width:min(460px, 90vw); text-align:center; }
+  form { width:460px; max-width:92vw; text-align:center; padding:24px 0; }
   h1 { font-size:26px; margin:0 0 6px; }
-  p { color:var(--muted); margin:0 0 26px; }
-  input { width:100%; font-size:44px; letter-spacing:.35em; text-align:center; padding:16px 10px; background:var(--panel); color:var(--text); border:2px solid var(--line); border-radius:12px; font-variant-numeric:tabular-nums; }
+  p { color:var(--muted); margin:0 0 22px; }
+  #hint { display:none; background:#2b2618; color:#f0d48a; border-radius:10px; padding:10px 14px; margin:0 0 18px; font-size:16px; }
+  input { width:100%; font-size:44px; letter-spacing:.35em; text-align:center; padding:14px 10px; background:var(--panel); color:var(--text); border:2px solid var(--line); border-radius:12px; font-variant-numeric:tabular-nums; }
   input:focus { outline:none; border-color:var(--accent); }
-  button { margin-top:18px; width:100%; font-size:22px; font-weight:600; padding:16px; border-radius:12px; border:none; background:var(--accent); color:#1a1408; cursor:pointer; }
-  button:disabled { opacity:.5; }
+  .pad { display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; margin-top:16px; }
+  .pad button { font-size:28px; padding:14px 0; border-radius:12px; border:2px solid var(--line); background:var(--panel); color:var(--text); cursor:pointer; }
+  .pad button:focus, .pad button:hover { outline:none; border-color:var(--accent); background:#2a2618; }
+  .pad .ok { background:var(--accent); color:#1a1408; border-color:var(--accent); font-weight:700; font-size:22px; }
+  .pad .ok:focus { box-shadow:0 0 0 4px #fff; }
   #err { color:#ff8a7a; min-height:28px; margin-top:16px; }
 </style>
 </head>
 <body>
-<form id="f">
+<form id="f" autocomplete="off">
   <h1>MuMoNi Player</h1>
   <p>Enter the access code shown on the Mac.</p>
-  <input id="code" type="tel" inputmode="numeric" autocomplete="one-time-code" maxlength="12" autofocus aria-label="Access code">
-  <button id="go">Sign in</button>
+  <div id="hint" role="status">The code went into the address bar instead of the page. Use the keypad
+    below: move with the arrow buttons and press OK on each number.</div>
+  <input id="code" type="tel" inputmode="numeric" maxlength="12" aria-label="Access code">
+  <div class="pad" id="pad">
+    <button type="button" data-k="1">1</button><button type="button" data-k="2">2</button><button type="button" data-k="3">3</button>
+    <button type="button" data-k="4">4</button><button type="button" data-k="5">5</button><button type="button" data-k="6">6</button>
+    <button type="button" data-k="7">7</button><button type="button" data-k="8">8</button><button type="button" data-k="9">9</button>
+    <button type="button" data-k="del" aria-label="Delete">⌫</button><button type="button" data-k="0">0</button><button type="submit" class="ok" id="go">OK</button>
+  </div>
   <div id="err" role="alert"></div>
 </form>
 <script>
-const $ = id => document.getElementById(id);
-$('f').onsubmit = async e => {
-  e.preventDefault();
-  $('go').disabled = true; $('err').textContent = '';
-  try {
-    const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code: $('code').value.trim() }) });
-    const d = await r.json().catch(() => ({}));
-    if (r.ok) { location.href = '/'; return; }
-    $('err').textContent = d.error || 'Could not sign in';
-    $('code').select();
-  } catch (err) { $('err').textContent = 'Could not reach the player'; }
-  $('go').disabled = false;
-};
+// Kept to older JavaScript on purpose: TV browsers can be several years behind.
+var $ = function (id) { return document.getElementById(id); };
+var CODE_LEN = 6, busy = false;
+var isTV = /Tizen|Web0S|webOS|SMART-TV|SmartTV|HbbTV|BRAVIA|GoogleTV|Android TV|AFT[A-Z]|CrKey/i.test(navigator.userAgent);
+var keys = Array.prototype.slice.call(document.querySelectorAll('.pad button'));
+
+if (location.search.indexOf('typed=1') >= 0) $('hint').style.display = 'block';
+// On a TV, start on the keypad (focusing the box would open the TV keyboard or
+// leave the remote's number buttons typing into the address bar).
+if (isTV || location.search.indexOf('typed=1') >= 0) keys[0].focus(); else $('code').focus();
+
+function digits() { return $('code').value.replace(/\D/g, ''); }
+function press(k) {
+  if (k === 'del') $('code').value = digits().slice(0, -1);
+  else if (digits().length < 12) $('code').value = digits() + k;
+  if (digits().length === CODE_LEN) submit();
+}
+keys.forEach(function (b, i) {
+  if (b.dataset.k) b.addEventListener('click', function () { press(b.dataset.k); });
+  // Arrow keys move around the keypad, for remotes without a pointer.
+  b.addEventListener('keydown', function (e) {
+    var move = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -3, ArrowDown: 3 }[e.key];
+    if (move === undefined) return;
+    e.preventDefault();
+    var j = i + move;
+    if (j >= 0 && j < keys.length) keys[j].focus();
+    else if (j < 0) $('code').focus();
+  });
+});
+$('code').addEventListener('keydown', function (e) {
+  if (e.key === 'ArrowDown') { e.preventDefault(); keys[1].focus(); }
+});
+$('code').addEventListener('input', function () { if (digits().length === CODE_LEN) submit(); });
+// Number keys anywhere on the page (remote or keyboard) type the code.
+document.addEventListener('keydown', function (e) {
+  if (e.target === $('code')) return;
+  if (/^[0-9]$/.test(e.key)) { e.preventDefault(); press(e.key); }
+  else if (e.key === 'Backspace') { e.preventDefault(); press('del'); }
+});
+$('f').addEventListener('submit', function (e) { e.preventDefault(); submit(); });
+
+function submit() {
+  if (busy || !digits()) return;
+  busy = true; $('go').disabled = true; $('err').textContent = '';
+  fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code: digits() }) })
+    .then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (d) {
+        if (r.ok) { location.href = '/'; return; }
+        $('err').textContent = d.error || 'Could not sign in';
+        $('code').value = '';
+        done();
+      });
+    })
+    .catch(function () { $('err').textContent = 'Could not reach the player'; done(); });
+}
+function done() { busy = false; $('go').disabled = false; keys[0].focus(); }
 </script>
 </body>
 </html>

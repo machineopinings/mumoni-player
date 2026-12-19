@@ -65,7 +65,8 @@ Safeguards, because anyone on your Wi-Fi can reach it in this mode:
 
 - **Access code** for every device except the Mac itself. After 5 wrong codes, that device waits
   30 s, then longer each time. Signed-in devices stay signed in. For a new code (which signs
-  everyone out), delete `cache/lan.json`, or set your own with `MUMONI_CODE=…`.
+  everyone out), delete `cache/lan.json`, or set your own 6 digits with `MUMONI_CODE=…`. On a TV, type the code
+  with the on-screen keypad (arrow buttons and OK on the remote).
 - **Files:** other devices can only open video files in `~/Movies` (change with
   `MUMONI_MEDIA=/path/one:/path/two`). Links that point outside it don't count. Films the Mac
   opened from elsewhere show in their list as "Only on the Mac".
