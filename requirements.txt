@@ -1,4 +1,5 @@
 faster-whisper>=1.2.1,<2
 # yt-dlp needs frequent updates as video sites change: .venv/bin/pip install -U "yt-dlp[default]"
 # [default] adds yt-dlp-ejs, which (with Deno: brew install deno) solves YouTube's JavaScript checks.
-yt-dlp[default]>=2026.10.21
+# [curl-cffi] lets it connect like Chrome, for sites that cut off other programs (Rutube on some VPNs).
+yt-dlp[default,curl-cffi]>=2026.10.21

@@ -26,7 +26,7 @@ away. Deno lets yt-dlp pass the JavaScript check some YouTube videos need.
 
 - a file on your Mac (in Finder: select it, press ⌥⌘C to copy the path)
 - a direct video link (`.mp4`, `.m3u8` …)
-- a web page with a video on it, e.g. ok.ru or YouTube
+- a web page with a video on it, e.g. ok.ru, Rutube or YouTube
 
 Subtitles start from wherever you're watching and fill in as you go. The thin bar under the video
 shows which parts have subtitles (green) and which part is being worked on (amber); click it to jump.
@@ -92,6 +92,10 @@ Anyone on your Wi-Fi can reach the player in this mode, so:
   puts it to sleep.
 - **Dropped connections** (a Wi-Fi blip, a slow site, an expired stream link) recover by
   themselves: the player reconnects and carries on from the same spot.
+- **Sites that only let browsers in:** some sites, or filters on the way (seen with Rutube over a
+  VPN), cut off connections that don't look like a web browser's. When the player sees that, it
+  connects like Chrome for that film, retries the connections that still get cut off, and keeps
+  them open. Such films can take 20 seconds or so to start, then play normally.
 - **Overlapping lines:** when a line would still be up as the next starts, it ends early once it's
   had time to be read; the next one may appear up to half a second late for that. Genuine
   crosstalk shows both lines, stacked.

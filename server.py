@@ -13,6 +13,7 @@ import ipaddress
 import json
 import mimetypes
 import os
+import queue
 import re
 import secrets
 import shutil
@@ -116,10 +117,7 @@ def resolve(source, remote=False):
                     duration=probe_duration(source, headers, kind))
 
     # A web page: let yt-dlp find the actual stream.
-    import yt_dlp
-    opts = {"quiet": True, "no_warnings": True, "noplaylist": True}
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(source, download=False)
+    info, like_chrome = page_info(source)
     if info.get("_type") == "playlist" and info.get("entries"):
         info = next(iter(info["entries"]))
     f = pick_format(info) or master_playlist(info)
@@ -129,8 +127,44 @@ def resolve(source, remote=False):
     kind = "hls" if "m3u8" in (f.get("protocol") or "") or ".m3u8" in url else "file"
     headers = dict(f.get("http_headers") or info.get("http_headers") or {})
     headers.setdefault("User-Agent", UA)
-    dur = info.get("duration") or probe_duration(url, headers, kind)
-    return dict(url=url, title=info.get("title") or source, headers=headers, kind=kind, duration=dur)
+    dur = info.get("duration") or (None if like_chrome else probe_duration(url, headers, kind))
+    return dict(url=url, title=info.get("title") or source, headers=headers, kind=kind, duration=dur,
+                like_chrome=like_chrome)
+
+
+# Connections a site (or a filter on the way) dropped while starting: worth another try.
+_CUT_OFF = re.compile(r"SSL|EOF occurred|curl: \((?:7|28|35|52|55|56)\)|Connection (?:reset|aborted|closed|refused)"
+                      r"|timed out|Remote end closed|RemoteDisconnected", re.I)
+
+
+def can_look_like_chrome():
+    try:
+        import curl_cffi  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def page_info(source, tries=8):
+    """yt-dlp's details of a web page's video, and whether that took connecting like
+    Chrome. Some sites, or filters on the way (seen with Rutube over a VPN), cut off
+    connections that don't look like a browser's, and even then drop the odd one, so
+    after a cut-off it retries looking like Chrome (with curl_cffi)."""
+    import yt_dlp
+    from yt_dlp.networking.impersonate import ImpersonateTarget
+    like_chrome = False
+    for attempt in range(tries):
+        opts = {"quiet": True, "no_warnings": True, "noplaylist": True}
+        if like_chrome:
+            opts["impersonate"] = ImpersonateTarget.from_str("chrome")
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                return ydl.extract_info(source, download=False), like_chrome
+        except yt_dlp.utils.DownloadError as e:
+            if not _CUT_OFF.search(str(e)) or attempt == tries - 1:
+                raise
+            like_chrome = like_chrome or can_look_like_chrome()
+            time.sleep(0.5)
 
 
 def pick_format(info):
@@ -183,14 +217,20 @@ def probe_duration(inp, headers, kind="file"):
 
 
 def ffmpeg_input(src):
-    return src["path"] if "path" in src else src["url"]
+    if "path" in src:
+        return src["path"]
+    if src.get("like_chrome") and src.get("sid"):
+        # Through the player's own stream forwarding, which connects like Chrome and
+        # retries cut-offs; ffmpeg's own connections would be cut off.
+        return f"http://127.0.0.1:{PORT}/proxy/{src['sid']}"
+    return src["url"]
 
 
 def extract_audio(src, start, length):
     cmd = ["ffmpeg", "-nostdin", "-v", "error"]
     if "url" in src:
         cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
-                *header_args(src["headers"])]
+                *([] if src.get("like_chrome") else header_args(src["headers"]))]
     if src.get("kind") == "hls":
         cmd += ["-f", "hls"]  # playlist URLs often lack a .m3u8 extension
     cmd += ["-ss", str(start), "-i", ffmpeg_input(src), "-t", str(length),
@@ -501,6 +541,11 @@ class Job:
                     audio, err = extract_audio(self.src, start, i * CHUNK - start + CHUNK + POST)
                     if audio.size >= SR // 2 or self.total is None or i * CHUNK + 2 > self.duration:
                         break
+                    if ("url" in self.src and self.src.get("sid") and not self.src.get("like_chrome")
+                            and can_look_like_chrome()):
+                        # The site may be cutting off ffmpeg: read through the player instead.
+                        self.src["like_chrome"] = True
+                        continue
                     time.sleep(2)
                 else:  # audio should be there but we couldn't read it
                     last = err.splitlines()[-1] if err else "no audio"
@@ -887,6 +932,82 @@ class _NoPrivateRedirect(urllib.request.HTTPRedirectHandler):
 
 
 _opener = urllib.request.build_opener(_NoPrivateRedirect)
+
+
+class _ChromeResponse:
+    """A curl_cffi answer, read the way stream forwarding reads urllib's."""
+
+    def __init__(self, r, session, pool):
+        self.r, self.status, self._session, self._pool = r, r.status_code, session, pool
+        self._body = memoryview(r.content)
+        self.headers = {k: v for k, v in r.headers.items()}
+        if any(k.lower() == "content-encoding" for k in self.headers):
+            # curl unpacks compressed answers, so the size the server gave no longer fits.
+            self.headers = {k: v for k, v in self.headers.items()
+                            if k.lower() not in ("content-length", "content-encoding")}
+        self.headers = _Headers(self.headers)
+
+    def geturl(self):
+        return str(self.r.url)
+
+    def read(self, n=-1):
+        n = len(self._body) if n < 0 else n
+        out, self._body = bytes(self._body[:n]), self._body[n:]
+        return out
+
+    def close(self):
+        if self._session is not None:
+            self._pool.put(self._session)  # its connection stays open for the next piece
+            self._session = None
+
+
+class _Headers(dict):
+    def get(self, key, default=None):
+        return next((v for k, v in self.items() if k.lower() == key.lower()), default)
+
+    def __getitem__(self, key):
+        v = self.get(key)
+        if v is None:
+            raise KeyError(key)
+        return v
+
+
+CHROME_PIECE = 16 << 20  # bytes asked for at a time when the browser asks "from here to the end"
+
+
+def open_like_chrome(src, url, headers, method, block_private):
+    """Fetch for stream forwarding, connecting like Chrome (for films whose site
+    needed that). Where that's needed, new connections are what get cut off, while
+    an open one keeps working, so each answer is fetched whole on a kept-open
+    connection (curl_cffi opens a new one for every streamed answer); open-ended
+    ranges are asked for a piece at a time, which browsers and ffmpeg handle.
+    Follows redirects itself, so none lead into the home network when another
+    device asked."""
+    from curl_cffi import requests as curl
+    pool = src.setdefault("sessions", queue.SimpleQueue())
+    try:
+        session = pool.get_nowait()
+    except queue.Empty:
+        # One connection whatever thread asks: the pool lends a session to one request at a time.
+        session = curl.Session(impersonate="chrome", use_thread_local_curl=False)
+    headers = {k: v for k, v in headers.items() if k.lower() != "user-agent"}  # Chrome's own
+    m = re.fullmatch(r"bytes=(\d+)-", headers.get("Range", ""))
+    if m:
+        headers["Range"] = f"bytes={m.group(1)}-{int(m.group(1)) + CHROME_PIECE - 1}"
+    try:
+        for _ in range(6):
+            r = session.request(method, url, headers=headers, timeout=60, allow_redirects=False)
+            nxt = r.headers.get("Location") if r.status_code in (301, 302, 303, 307, 308) else None
+            if not nxt:
+                return _ChromeResponse(r, session, pool)
+            r.close()
+            url = urllib.parse.urljoin(url, nxt)
+            if block_private and private_host(urllib.parse.urlparse(url).hostname or ""):
+                raise PermissionError("redirect to a private address refused")
+        raise ConnectionError("too many redirects")
+    except BaseException:
+        pool.put(session)
+        raise
 
 
 def list_media_files(limit=300):
@@ -1277,6 +1398,7 @@ class Handler(BaseHTTPRequestHandler):
                 {urllib.parse.urlparse(src["url"]).netloc.lower()} if "url" in src else set())
             src["opened_locally"] = old.get("opened_locally", False) or not remote
             src["opened_at"] = time.time()
+            src["sid"] = sid
             SOURCES[sid] = src
             play = f"/media/{sid}" if "path" in src else f"/proxy/{sid}"
             source = d["source"].strip()
@@ -1359,19 +1481,40 @@ class Handler(BaseHTTPRequestHandler):
         hdrs = dict(src["headers"])
         if self.headers.get("Range"):
             hdrs["Range"] = self.headers["Range"]
-        for attempt in range(5):
-            req = urllib.request.Request(target, headers=hdrs, method=self.command)
-            req.block_private = block_private
+        tries = 8 if src.get("like_chrome") else 3  # for connections cut off while starting
+        for attempt in range(8):
             try:
-                r = _opener.open(req, timeout=30)
-                break
+                if src.get("like_chrome"):
+                    r = open_like_chrome(src, target, hdrs, self.command, block_private)
+                else:
+                    req = urllib.request.Request(target, headers=hdrs, method=self.command)
+                    req.block_private = block_private
+                    r = _opener.open(req, timeout=30)
             except urllib.error.HTTPError as e:
                 r = e
-                # YouTube refuses a brand-new stream link for its first few seconds.
-                if e.code != 403 or time.time() - src.get("opened_at", 0) > 30 or attempt == 4:
-                    break
-                e.close()
+            except Exception as e:  # noqa  (nothing answered)
+                if isinstance(e, PermissionError):
+                    return self.send(403, {"error": str(e)})
+                # Cut off while connecting: try again before the browser notices, from
+                # now on looking like Chrome (the site may only be letting browsers in).
+                if not _CUT_OFF.search(repr(e)) or attempt >= tries - 1:
+                    return self.send(502, {"error": f"couldn't reach the film's server: {e}"})
+                if not src.get("like_chrome") and can_look_like_chrome():
+                    src["like_chrome"], tries = True, 8
+                time.sleep(0.3 * (attempt + 1))
+                continue
+            # YouTube refuses a brand-new stream link for its first few seconds.
+            if r.status == 403 and time.time() - src.get("opened_at", 0) <= 30 and attempt < 4:
+                r.close()
                 time.sleep(1.5)
+                continue
+            break
+        try:
+            return self.forward(r, src, sid, target)
+        finally:
+            r.close()
+
+    def forward(self, r, src, sid, target):
         ctype = r.headers.get("Content-Type", "")
         is_playlist = "mpegurl" in ctype.lower() or urllib.parse.urlparse(target).path.endswith(".m3u8")
         if is_playlist and self.command == "GET":
