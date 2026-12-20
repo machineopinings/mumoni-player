@@ -91,7 +91,20 @@ def setup(make_video):
         def log_message(self, *a):
             pass
 
+        refused = {"n": 0}
+
         def do_GET(self):
+            if self.path == "/refuse-first.mp4":  # like YouTube: a brand-new link is refused at first
+                Streams.refused["n"] += 1
+                if Streams.refused["n"] <= 2:
+                    self.send_error(403)
+                    return
+                body = b"z" * 1000
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if self.path != "/chunked.mp4":
                 return super().do_GET()
             # Like YouTube: no size up front, sent in chunks on a kept-open connection.
@@ -257,6 +270,13 @@ def test_forwarding_ends_when_a_size_less_response_ends(setup):
     conn.request("GET", play)  # and the connection is still usable
     assert len(conn.getresponse().read()) == 75000
     conn.close()
+
+
+def test_a_new_link_refused_at_first_is_retried(setup):
+    url = setup["hls"].replace("index.m3u8", "refuse-first.mp4")
+    play = setup["mac"]("/api/open", {"source": url, "generate": False})[1]["play_url"]
+    status, _, _, data = setup["mac"](play)
+    assert status == 200 and data == b"z" * 1000
 
 
 @pytest.mark.parametrize("target", ["https://example.com/", "http://127.0.0.1:{port}/api/info",

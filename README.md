@@ -8,7 +8,8 @@
 
 ## Setup
 
-Needs a Mac (Apple Silicon recommended), [Homebrew](https://brew.sh) Python 3.10 or newer, and ffmpeg:
+Needs a Mac (Apple Silicon recommended), [Homebrew](https://brew.sh) Python 3.11 or newer (3.12
+recommended: yt-dlp, which keeps video sites working, no longer updates on 3.10), and ffmpeg:
 
 ```
 brew install python@3.12 ffmpeg
@@ -114,7 +115,9 @@ player reconnects by itself and carries on from the same spot.
   `ffmpeg -i film.mkv -c copy film.mp4`. If the audio codec isn't supported, add `-c:a aac`.
 - **YouTube:** some videos need yt-dlp to solve a JavaScript check first. Install Deno
   (`brew install deno`); the solver comes with the player's packages. If you set up the player
-  before this was added, run `.venv/bin/pip install -U "yt-dlp[default]"` once. When YouTube
+  before this was added, run `.venv/bin/pip install -U "yt-dlp[default]"` once. If your `.venv`
+  is on Python 3.10, rebuild it on 3.12 first (`rm -rf .venv`, then `./start.sh`), or pip won't
+  see recent yt-dlp releases. When YouTube
   changes and videos stop working ("This video is not available"), that same command fetches
   yt-dlp's fix once it's out, usually within days.
 - Set `MUMONI_CPU=1` to force CPU, or `PORT=…` to change the port.

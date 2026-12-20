@@ -135,8 +135,10 @@ def resolve(source, remote=False):
 
 def pick_format(info):
     """Best single stream with both picture and sound, preferring a plain mp4
-    (seeks well) over HLS. Sites often leave codecs unknown, so only rule out
-    formats that are explicitly video-only or audio-only."""
+    (seeks well) over HLS unless HLS has a sharper picture (YouTube: a 360p file
+    against 1080p HLS); then the master playlist, which also adapts to the
+    connection. Sites often leave codecs unknown, so only rule out formats that
+    are explicitly video-only or audio-only."""
     fmts = info.get("formats") or ([info] if info.get("url") else [])
     both = [f for f in fmts if f.get("url") and f.get("vcodec") != "none" and f.get("acodec") != "none"
             and not (f.get("protocol") or "").startswith(("http_dash", "f4m", "ism", "rtmp"))
@@ -144,6 +146,10 @@ def pick_format(info):
     progressive = [f for f in both if (f.get("protocol") or "https").startswith("http")
                    and "m3u8" not in (f.get("protocol") or "") and f.get("ext") in ("mp4", "webm", "m4v", None)]
     hls = [f for f in both if "m3u8" in (f.get("protocol") or "")]
+    if progressive and hls:
+        sharpest = max(f.get("height") or 0 for f in hls)
+        if sharpest > (progressive[-1].get("height") or sharpest):
+            return master_playlist(info) or max(hls, key=lambda f: f.get("height") or 0)
     for group in (progressive, hls, both):
         if group:
             return group[-1]  # yt-dlp lists formats worst -> best
@@ -1110,6 +1116,7 @@ class Handler(BaseHTTPRequestHandler):
             src["hosts"] = set(old.get("hosts", ())) | (
                 {urllib.parse.urlparse(src["url"]).netloc.lower()} if "url" in src else set())
             src["opened_locally"] = old.get("opened_locally", False) or not remote
+            src["opened_at"] = time.time()
             SOURCES[sid] = src
             play = f"/media/{sid}" if "path" in src else f"/proxy/{sid}"
             source = d["source"].strip()
@@ -1192,12 +1199,19 @@ class Handler(BaseHTTPRequestHandler):
         hdrs = dict(src["headers"])
         if self.headers.get("Range"):
             hdrs["Range"] = self.headers["Range"]
-        req = urllib.request.Request(target, headers=hdrs, method=self.command)
-        req.block_private = block_private
-        try:
-            r = _opener.open(req, timeout=30)
-        except urllib.error.HTTPError as e:
-            r = e
+        for attempt in range(5):
+            req = urllib.request.Request(target, headers=hdrs, method=self.command)
+            req.block_private = block_private
+            try:
+                r = _opener.open(req, timeout=30)
+                break
+            except urllib.error.HTTPError as e:
+                r = e
+                # YouTube refuses a brand-new stream link for its first few seconds.
+                if e.code != 403 or time.time() - src.get("opened_at", 0) > 30 or attempt == 4:
+                    break
+                e.close()
+                time.sleep(1.5)
         ctype = r.headers.get("Content-Type", "")
         is_playlist = "mpegurl" in ctype.lower() or urllib.parse.urlparse(target).path.endswith(".m3u8")
         if is_playlist and self.command == "GET":

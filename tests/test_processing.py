@@ -74,6 +74,24 @@ def test_a_stream_with_picture_and_sound_still_comes_first():
     assert server.pick_format(info)["url"] == "https://cdn.example/360.mp4"
 
 
+def test_sharper_hls_beats_a_small_plain_file():
+    # YouTube with the solver working: a 360p file, and HLS up to 1080p.
+    master = "https://manifest.example/master.m3u8"
+    info = {"formats": [fmt(url="https://cdn.example/360.mp4", height=360),
+                        fmt(protocol="m3u8_native", height=720, manifest_url=master, url="https://cdn.example/720.m3u8"),
+                        fmt(protocol="m3u8_native", height=1080, manifest_url=master, url="https://cdn.example/1080.m3u8")]}
+    assert server.pick_format(info)["url"] == master
+
+
+def test_equally_sharp_plain_file_still_wins():
+    info = {"formats": [fmt(protocol="m3u8_native", height=720, url="https://cdn.example/720.m3u8"),
+                        fmt(url="https://cdn.example/720.mp4", height=720)]}
+    assert server.pick_format(info)["url"] == "https://cdn.example/720.mp4"
+    info = {"formats": [fmt(protocol="m3u8_native", url="https://cdn.example/x.m3u8"),  # ok.ru: sizes unknown
+                        fmt(url="https://cdn.example/x.mp4")]}
+    assert server.pick_format(info)["url"] == "https://cdn.example/x.mp4"
+
+
 def test_no_playlist_no_fallback():
     assert server.master_playlist({"formats": [fmt(acodec="none")]}) is None
 

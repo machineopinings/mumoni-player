@@ -3,7 +3,7 @@
 cd "$(dirname "$0")"
 if [ ! -x .venv/bin/python ]; then
   echo "First run: setting up (a minute or two)..."
-  PY=$(command -v python3.12 || command -v python3.11 || command -v python3.10 || echo python3)
+  PY=$(command -v python3.12 || command -v python3.13 || command -v python3.11 || echo python3)
   "$PY" -m venv .venv && .venv/bin/pip install -q --upgrade pip && .venv/bin/pip install -q -r requirements.txt || exit 1
 fi
 command -v ffmpeg >/dev/null || { echo "ffmpeg is required: brew install ffmpeg"; exit 1; }
