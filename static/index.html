@@ -40,6 +40,7 @@
   .controls .group { display:flex; gap:6px; align-items:center; }
   .controls .group > span { color:var(--muted); font-size:12px; }
   .controls button, .controls label.btn { padding:6px 10px; }
+  .controls select { padding:5px 8px; }
   #offset { min-width:56px; text-align:center; font-variant-numeric:tabular-nums; }
   #err { color:#ff8a7a; margin:8px 2px; display:none; }
   @supports (aspect-ratio: 16/9) { #stage { height:auto; max-height:none; } }
@@ -80,7 +81,7 @@
 </head>
 <body>
 <main>
-  <h1>MuMoNi Player <span>· Multilingual Movie Night — films in any language, with English subtitles</span></h1>
+  <h1>MuMoNi Player <span>· Multilingual Movie Night — films in any language, with subtitles in yours</span></h1>
 
   <div class="row">
     <input id="src" type="text" placeholder="Video URL, web page with a video, or a file path (e.g. ~/Movies/film.mp4)" autocomplete="off" spellcheck="false">
@@ -106,7 +107,8 @@
   <div class="status"><span id="title"></span><span id="state"></span></div>
 
   <div class="controls">
-    <div class="group"><span>Subtitles</span><button id="toggle">On</button></div>
+    <div class="group"><span>Subtitles</span><button id="toggle">On</button>
+      <select id="subs" title="Subtitle language. Whisper makes English; other languages are translated from it on this Mac."><option value="en">English</option></select></div>
     <div class="group"><span>Size</span><input id="size" type="range" min="16" max="48" value="26"></div>
     <div class="group"><span>Sync</span><button id="minus" title="Show earlier ( [ )">−</button><span id="offset">0.0s</span><button id="plus" title="Show later ( ] )">+</button></div>
     <div class="group"><label class="btn">Load .srt/.vtt<input id="file" type="file" accept=".srt,.vtt" hidden></label></div>
@@ -153,7 +155,7 @@ $('src').addEventListener('keydown', e => { if (e.key === 'Enter') open($('src')
 // sends subtitles, so changing the list takes effect at once (nothing is redone).
 // The box shows the names of the film in the address box: typing a different address
 // swaps in that film's names (or clears the box), unless you typed names yourself.
-let namesOwner = null, cuesNames = '', namesTimer = null;
+let namesOwner = null, cuesNames = '', cuesSubs = 'en', namesTimer = null;
 function savedNames(source) {
   const x = library && library.recent.find(r => r.source === source);
   return (x && x.names) || '';
@@ -274,16 +276,23 @@ function refreshSubs() { return pollJob(); }  // also after subtitles are comple
 async function pollJob() {
   if (!job) return;
   try {
-    const d = await (await fetch('/api/job/' + job)).json();
+    const forJob = job, subs = $('subs').value;
+    const d = await (await fetch('/api/job/' + job + '?subs=' + encodeURIComponent(subs))).json();
+    if (job !== forJob || $('subs').value !== subs) return;  // an answer for what's no longer shown
     coverage = { chunk: d.chunk, done: d.done, working: d.working_on, total: d.total };
     drawCoverage();
-    if (!manual && (d.segments.length !== cues.length || d.names !== cuesNames)) { cuesNames = d.names; setCues(d.segments); }
+    if (!manual && (d.segments.length !== cues.length || d.names !== cuesNames || d.subs !== cuesSubs)) {
+      cuesNames = d.names; cuesSubs = d.subs; setCues(d.segments);
+    }
     showSuggestions(d.suggested_names);
     const pct = d.total ? Math.round(100 * d.done.length / d.total) : null;
     const st = { 'loading model': 'Loading speech model (first run downloads it)…', starting: 'Starting…',
       working: `Making subtitles… ${pct != null ? pct + '%' : ''}`, done: 'Subtitles complete', error: 'Subtitle error: ' + d.error }[d.state];
-    $('state').textContent = manual ? 'Using your subtitle file' : [heardText(d), st].filter(Boolean).join(' · ');
-    if (d.state === 'done' || d.state === 'error') clearInterval(poll);
+    const tr = d.translate_error ? 'Translation error: ' + d.translate_error
+      : d.translate_loading ? 'Loading translation model (first time downloads it, about 0.6 GB)…'
+      : d.translating ? `Translating to ${langName(d.subs)}… ${d.translating} lines to go` : '';
+    $('state').textContent = manual ? 'Using your subtitle file' : [heardText(d), st, tr].filter(Boolean).join(' · ');
+    if ((d.state === 'done' || d.state === 'error') && !d.translating) clearInterval(poll);
   } catch (e) {}
 }
 
@@ -368,7 +377,7 @@ $('plus').onclick = () => setOffset(offset + 0.25);
 function toggleSubs() { subsOn = !subsOn; track.mode = subsOn ? 'showing' : 'hidden'; $('toggle').textContent = subsOn ? 'On' : 'Off'; }
 $('toggle').onclick = toggleSubs;
 $('size').oninput = e => document.documentElement.style.setProperty('--cue', e.target.value + 'px');
-$('dl').onclick = () => { if (job) location.href = `/api/job/${job}/subs.srt`; };
+$('dl').onclick = () => { if (job) location.href = `/api/job/${job}/subs.srt?subs=${encodeURIComponent($('subs').value)}`; };
 
 $('file').onchange = async e => {
   const f = e.target.files[0]; if (!f) return;
@@ -426,6 +435,17 @@ function heardText(d) {
   return 'Heard: ' + h.sort((a, b) => b[1] - a[1]).filter(([, v]) => v / total >= 0.03)
     .map(([c, v]) => `${langName(c)} ${Math.round(100 * v / total)}%`).join(', ');
 }
+// Subtitle language: English from Whisper, others translated from it (list from the server).
+function setupSubLangs(langs) {
+  $('subs').innerHTML = '<option value="en">English</option>' + langs.map(([c, n]) => [c, langName(c) || n])
+    .sort((a, b) => a[1].localeCompare(b[1])).map(([c, n]) => `<option value="${c}">${n}</option>`).join('');
+  $('subs').value = localStorage.getItem('mumoni.subs') || 'en';
+  if (!$('subs').value) $('subs').value = 'en';
+}
+$('subs').onchange = e => {
+  localStorage.setItem('mumoni.subs', e.target.value);
+  if (job && !manual) { clearInterval(poll); poll = setInterval(pollJob, 2000); pollJob(); }
+};
 $('model').value = localStorage.getItem('ruplayer.model') || 'medium';
 $('model').onchange = e => localStorage.setItem('ruplayer.model', e.target.value);
 
@@ -487,6 +507,7 @@ $('size').addEventListener('change', e => localStorage.setItem('ruplayer.size', 
 (async () => {
   let info = {};
   try { info = await api('/api/info'); } catch (e) {}
+  setupSubLangs((info && info.sub_langs) || []);
   // One-time move of the list this browser kept before the server did.
   const oldRecent = localStorage.getItem('ruplayer.recent');
   if (info.is_local && oldRecent) {

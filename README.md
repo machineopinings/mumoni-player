@@ -1,6 +1,7 @@
 # MuMoNi Player
 
-*Multilingual Movie Night*: watch films in any language, with English subtitles made on the fly.
+*Multilingual Movie Night*: watch films in any language, with subtitles in English (or 23 other
+languages) made on the fly.
 
 [![tests](https://github.com/machineopinings/mumoni-player/actions/workflows/tests.yml/badge.svg)](https://github.com/machineopinings/mumoni-player/actions/workflows/tests.yml)
 
@@ -33,6 +34,11 @@ shows which parts have subtitles (green) and which part is being worked on (ambe
 - **Audio language:** *auto-detect* works line by line, so films that switch languages work. The
   status line shows what it heard (e.g. "Heard: Russian 85%, French 15%"). If you know the
   language, choosing it is a little faster and avoids misdetections on short lines.
+- **Subtitle language:** English, or pick another next to the subtitles **On** button: Arabic,
+  Chinese, French, German, Hebrew, Japanese, Russian, Spanish and 15 more. Switching is instant
+  for lines already translated; the lines on screen are translated first, a whole film in about a
+  minute. Subtitles in the film's own language are a translation back from English, not a
+  transcript.
 - **Subtitle model:** *medium* (default) makes subtitles about twice as fast as the film plays.
   *large-v3* translates better but may fall behind; *small* is fastest.
 - **Names:** Whisper often mishears names ("Pig-Pen" as "Big Ben"). List a film's names in the
@@ -41,7 +47,7 @@ shows which parts have subtitles (green) and which part is being worked on (ambe
   saved with the film. They only fix names, not mistranslated words.
 - **Recent** lists films you've opened and where you stopped; click one to resume, × to remove it.
   Films in your `~/Movies` folder are listed too.
-- **Download .srt** saves a film's subtitles (with your name fixes). **Load .srt/.vtt** shows
+- **Download .srt** saves a film's subtitles in the chosen language (with your name fixes). **Load .srt/.vtt** shows
   subtitles you already have instead.
 
 Keys: `S` subtitles on/off · `[` / `]` move subtitles earlier/later · `←` / `→` 5 s · `F` fullscreen ·
@@ -101,8 +107,12 @@ Anyone on your Wi-Fi can reach the player in this mode, so:
 - It first finds the stretches of speech, including shouting over music, and gives each one to
   Whisper separately so lines aren't skipped. Phrases Whisper is known to invent over music ("To be
   continued", "Thanks for watching", …) are dropped.
-- Finished subtitles are kept in `cache/`, so watching again is instant. Name fixes are applied
-  when subtitles are shown or downloaded; the saved subtitles stay as Whisper made them.
+- Whisper only translates into English. Other subtitle languages are translated from its English
+  lines by Meta's [NLLB-200](https://huggingface.co/facebook/nllb-200-distilled-600M) translation
+  model, on the Mac's processor so the GPU stays free for Whisper. Mistakes in the English carry over.
+- Finished subtitles and translations are kept in `cache/`, so watching again is instant. Name
+  fixes are applied when subtitles are shown or downloaded; the saved subtitles stay as Whisper
+  made them.
 
 ## Notes
 
@@ -117,7 +127,9 @@ Anyone on your Wi-Fi can reach the player in this mode, so:
   .venv/bin/hf cache rm model/Systran/faster-whisper-large-v3
   ```
 
-  A removed model downloads again the next time you pick it.
+  A removed model downloads again the next time you pick it. The translation model (about
+  0.6 GB) downloads the first time you pick a subtitle language other than English, and lives
+  in the same place.
 - **When a site stops working** (e.g. YouTube says "This video is not available"), update yt-dlp;
   fixes for site changes usually arrive within days:
 
@@ -141,13 +153,14 @@ npm install --prefix tests          # optional: the older-TV-browser page check 
 ```
 
 They cover stream picking, cutting speech into subtitle lines, the filter for invented lines,
-name fixing, the subtitle cache, stream forwarding, and every network-mode safeguard (a real
-player is started, and this computer's network address stands in for a TV). They take a few
-seconds, use throwaway folders instead of `cache/`, and don't load a speech model. GitHub runs
-them on every push.
+name fixing, subtitle translation, the subtitle cache, stream forwarding, and every network-mode
+safeguard (a real player is started, and this computer's network address stands in for a TV).
+They take a few seconds, use throwaway folders instead of `cache/`, and don't load a speech or
+translation model. GitHub runs them on every push.
 
 ## License
 
 MIT, see [LICENSE](LICENSE). The speech models and libraries it downloads have their own licenses
-(MIT, Apache-2.0, BSD and similar). It's up to you to respect the terms of the sites you stream
+(MIT, Apache-2.0, BSD and similar); the NLLB-200 translation model is for non-commercial use
+only (CC BY-NC 4.0). It's up to you to respect the terms of the sites you stream
 from and the copyright of what you watch.

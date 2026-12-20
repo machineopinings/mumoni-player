@@ -616,6 +616,138 @@ class Job:
                         segments=list(self.segments))
 
 
+# ---------------------------------------------------------------- translation
+
+# Subtitle languages besides English: code -> (name, NLLB-200 code). Whisper only
+# translates into English, so other languages are translated from its English lines.
+SUB_LANGS = {
+    "ar": ("Arabic", "arb_Arab"), "zh": ("Chinese", "zho_Hans"), "cs": ("Czech", "ces_Latn"),
+    "nl": ("Dutch", "nld_Latn"), "fr": ("French", "fra_Latn"), "de": ("German", "deu_Latn"),
+    "el": ("Greek", "ell_Grek"), "he": ("Hebrew", "heb_Hebr"), "hi": ("Hindi", "hin_Deva"),
+    "hu": ("Hungarian", "hun_Latn"), "id": ("Indonesian", "ind_Latn"), "it": ("Italian", "ita_Latn"),
+    "ja": ("Japanese", "jpn_Jpan"), "ko": ("Korean", "kor_Hang"), "pl": ("Polish", "pol_Latn"),
+    "pt": ("Portuguese", "por_Latn"), "ro": ("Romanian", "ron_Latn"), "ru": ("Russian", "rus_Cyrl"),
+    "es": ("Spanish", "spa_Latn"), "sv": ("Swedish", "swe_Latn"), "tr": ("Turkish", "tur_Latn"),
+    "uk": ("Ukrainian", "ukr_Cyrl"), "vi": ("Vietnamese", "vie_Latn"),
+}
+# Meta's NLLB-200 (distilled 600M), converted for CTranslate2 (the engine faster-whisper
+# uses), pinned to exact revisions. About 0.6 GB, downloaded on first use.
+MT_MODEL = ("JustFrederik/nllb-200-distilled-600M-ct2-int8", "302d78f00e6fdb50a1064059df7c392b735e9d05")
+MT_TOKENIZER = ("facebook/nllb-200-distilled-600M", "f8d333a098d19b4fd9a8b18f94170487ad3f821d")
+_mt, _mt_lock, _mt_run_lock = None, threading.Lock(), threading.Lock()
+
+
+def get_translator():
+    global _mt
+    with _mt_lock:
+        if _mt is None:
+            import ctranslate2
+            from huggingface_hub import hf_hub_download, snapshot_download
+            from tokenizers import Tokenizer
+            print("[translate] loading NLLB-200 (first time downloads it, about 0.6 GB)...", flush=True)
+            path = snapshot_download(MT_MODEL[0], revision=MT_MODEL[1],
+                                     allow_patterns=["model.bin", "config.json", "shared_vocabulary.txt"])
+            tok = Tokenizer.from_file(hf_hub_download(MT_TOKENIZER[0], "tokenizer.json", revision=MT_TOKENIZER[1]))
+            # On the CPU, leaving the Apple GPU to Whisper; a line takes a fraction of a second.
+            _mt = (ctranslate2.Translator(path, device="cpu", compute_type="int8",
+                                          intra_threads=max(2, (os.cpu_count() or 4) // 2)), tok)
+            print("[translate] ready", flush=True)
+        return _mt
+
+
+def translate_lines(lines, lang):
+    """English subtitle lines in another language (a SUB_LANGS code)."""
+    tr, tok = get_translator()
+    src = [["eng_Latn"] + tok.encode(t, add_special_tokens=False).tokens + ["</s>"] for t in lines]
+    with _mt_run_lock:
+        res = tr.translate_batch(src, target_prefix=[[SUB_LANGS[lang][1]]] * len(src), beam_size=4,
+                                 max_decoding_length=256, max_batch_size=16)
+    return [tok.decode([tok.token_to_id(x) for x in r.hypotheses[0][1:]]).strip() for r in res]
+
+
+TRANSLATIONS, _tr_lock = {}, threading.Lock()
+
+
+class Translation:
+    """A film's subtitles in another language, translated from its English lines in
+    the background (the lines nearest the viewer first) and kept in cache/. Lines are
+    looked up by their English text, so a name fix only redoes the lines it changed."""
+    IDLE = 120  # seconds without anyone asking before the background work stops
+
+    def __init__(self, job, lang):
+        self.job, self.lang = job, lang
+        self.cache = os.path.join(CACHE, f"{job.id}.{lang}.json")
+        self.done, self.todo, self.error = {}, [], None
+        if os.path.exists(self.cache):
+            try:
+                with open(self.cache) as f:
+                    self.done = json.load(f)
+            except (OSError, ValueError):
+                pass
+        self.lock, self.wake, self.seen = threading.Lock(), threading.Event(), time.time()
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def lines(self, segments):
+        """The translated lines so far, and how many are still waiting."""
+        self.seen = time.time()
+        with self.lock:
+            out = [[a, b, self.done[t]] for a, b, t in segments if t in self.done]
+            self.todo = [x for x in segments if x[2] not in self.done]
+            waiting = len(self.todo)
+        if waiting:
+            self.wake.set()
+        return out, waiting
+
+    def all_lines(self, segments):
+        """Every line translated, waiting for the rest if need be (for downloads)."""
+        with self.lock:
+            missing = list(dict.fromkeys(t for _, _, t in segments if t not in self.done))
+        for k in range(0, len(missing), 32):
+            self.add(missing[k:k + 32], translate_lines(missing[k:k + 32], self.lang))
+        return self.lines(segments)[0]
+
+    def add(self, english, translated):
+        with self.lock:
+            self.done.update(zip(english, translated))
+            self.todo = [x for x in self.todo if x[2] not in self.done]
+            tmp = self.cache + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(self.done, f, ensure_ascii=False)
+            os.replace(tmp, self.cache)
+
+    def run(self):
+        while time.time() - self.seen < self.IDLE:
+            if not self.wake.wait(5):
+                continue
+            self.wake.clear()
+            pos = self.job.position
+            with self.lock:  # what's on screen now and just ahead first
+                todo = sorted(self.todo, key=lambda x: (x[1] < pos - 5, abs(x[0] - pos)))
+            batch = list(dict.fromkeys(t for _, _, t in todo))[:16]
+            if not batch:
+                continue
+            try:
+                self.add(batch, translate_lines(batch, self.lang))
+                self.error = None
+            except Exception as e:  # noqa
+                self.error = str(e)
+                print("[translate error]", e, file=sys.stderr, flush=True)
+                time.sleep(10)
+            self.wake.set()
+        with _tr_lock:
+            if TRANSLATIONS.get((self.job.id, self.lang)) is self:
+                del TRANSLATIONS[(self.job.id, self.lang)]
+
+
+def get_translation(job, lang):
+    with _tr_lock:
+        t = TRANSLATIONS.get((job.id, lang))
+        if t is None:
+            t = TRANSLATIONS[(job.id, lang)] = Translation(job, lang)
+        t.seen = time.time()
+        return t
+
+
 def job_id(source_key, model, language):
     """Name of a film's subtitle cache. Russian keeps the key it had before languages
     were selectable, so subtitles made back then are still found."""
@@ -1019,6 +1151,7 @@ class Handler(BaseHTTPRequestHandler):
             if MDNS:
                 urls.append(f"http://{MDNS}:{port}")
         return self.send(200, dict(lan=LAN, is_local=local, urls=urls, media_dirs=pretty_dirs(),
+                                   sub_langs=sorted([c, n] for c, (n, _) in SUB_LANGS.items()),
                                    code=lan_state()["code"] if (local and LAN) else None))
 
     # -- routes
@@ -1047,10 +1180,23 @@ class Handler(BaseHTTPRequestHandler):
                 names = film_names(job.source) if job.source else ""
                 raw = st["segments"]
                 st["segments"] = [[a, b, fix_names(t, names)] for a, b, t in raw]
+                subs = q.get("subs", ["en"])[0]
+                subs = subs if subs in SUB_LANGS else "en"
+                st["subs"], st["translating"], st["translate_error"] = subs, 0, None
+                if subs != "en":
+                    tr = get_translation(job, subs)
+                    if m.group(2):
+                        try:
+                            st["segments"] = tr.all_lines(st["segments"])
+                        except Exception as e:  # noqa
+                            return self.send(500, {"error": f"couldn't translate: {e}"})
+                    else:
+                        st["segments"], st["translating"] = tr.lines(st["segments"])
+                        st["translate_error"], st["translate_loading"] = tr.error, _mt is None
                 if m.group(2):
                     body = to_srt(st["segments"]) if m.group(2) == "srt" else to_vtt(st["segments"])
                     return self.send(200, body, "text/plain; charset=utf-8", {
-                        "Content-Disposition": f'attachment; filename="subtitles_en.{m.group(2)}"'})
+                        "Content-Disposition": f'attachment; filename="subtitles_{subs}.{m.group(2)}"'})
                 st["names"], st["suggested_names"] = names, suggest_names(raw, names)
                 return self.send(200, st)
             m = re.match(r"^/media/(\w+)$", u.path)
