@@ -4,7 +4,7 @@
 
 [![tests](https://github.com/machineopinings/mumoni-player/actions/workflows/tests.yml/badge.svg)](https://github.com/machineopinings/mumoni-player/actions/workflows/tests.yml)
 
-![MuMoNi Player showing an English subtitle over a film, with the detected languages listed below the video](docs/screenshot.jpg)
+![MuMoNi Player playing a film with an English subtitle; the names box lists "Fedya, Zlata", so a misheard "Fedia" is shown as "Fedya", and the detected languages are listed below the video](docs/screenshot.jpg)
 
 ## Setup
 

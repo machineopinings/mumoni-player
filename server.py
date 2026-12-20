@@ -347,12 +347,25 @@ _CAPS = re.compile(r"\b[A-Z][a-z]*(?:['’][a-z]+)?(?:[ -][A-Z][a-z]*(?:['’][a
 _POSSESSIVE = re.compile(r"(['’]s)$")
 
 
+def one_letter_apart(a, b):
+    """True if a and b differ by at most one letter changed, added or removed."""
+    a, b = a.lower(), b.lower()
+    if abs(len(a) - len(b)) > 1:
+        return False
+    i = 0
+    while i < min(len(a), len(b)) and a[i] == b[i]:
+        i += 1
+    return a[i + 1:] == b[i + 1:] or a[i + 1:] == b[i:] or a[i:] == b[i + 1:]
+
+
 def fix_names(text, names):
     """Replace capitalized words that sound like one of `names` with its spelling.
     Only capitalized words are touched (Whisper capitalizes what it takes for a
-    name), so "lousy" never turns into "Lucy"."""
+    name), so "lousy" never turns into "Lucy". Names with fewer than three
+    consonant sounds (Fedya, Lucy) sound like too many words, so those must also
+    be spelled within a letter of the name ("Fedia", "Lucie")."""
     wanted = [(n, sound_shape(n)) for n in (x.strip() for x in names.split(",")) if n]
-    wanted = [(n, sh) for n, sh in wanted if len(sh) >= 3]  # too short to tell apart
+    wanted = [(n, sh) for n, sh in wanted if sh]
     if not wanted:
         return text
     exact = {n.lower() for n, _ in wanted}
@@ -371,7 +384,8 @@ def fix_names(text, names):
                         continue
                     tail = _POSSESSIVE.search(cand[-1])
                     joined = " ".join(cand[:-1] + [_POSSESSIVE.sub("", cand[-1])])
-                    if joined.lower() not in exact and sound_shape(joined) == sh:
+                    if (joined.lower() not in exact and sound_shape(joined) == sh
+                            and (len(sh) >= 3 or one_letter_apart(joined, n))):
                         hit = (n + (tail.group(1) if tail else ""), span)
                         break
                 if hit:

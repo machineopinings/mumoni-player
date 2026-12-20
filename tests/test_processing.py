@@ -304,6 +304,18 @@ def test_everything_else_is_left_alone(text):
     assert server.fix_names(text, NAMES) == text
 
 
+@pytest.mark.parametrize("before, after", [
+    ("Are we going tonight, Fedia?", "Are we going tonight, Fedya?"),
+    ("Luci, wait!", "Lucy, wait!"),
+    ("Fed's here.", "Fed's here."),        # sounds alike, spelled too differently
+    ("Fido, come.", "Fido, come."),
+    ("Lacey said so.", "Lacey said so."),
+    ("Thank you, Lucy.", "Thank you, Lucy."),
+])
+def test_short_names_need_a_close_spelling_too(before, after):
+    assert server.fix_names(before, "Fedya, Lucy") == after
+
+
 def test_no_names_no_changes():
     assert server.fix_names("You look cool, Big Ben.", "") == "You look cool, Big Ben."
 
